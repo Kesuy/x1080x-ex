@@ -719,27 +719,50 @@ test('98堂：旧本地重命名键不再生效，关闭自动命名后保留原
   });
 });
 
-test('98堂 Blob 读取 403 时提供用户点击的原生回退，而不是生成错误 TXT', async () => {
-  await withSettings(new Map(), async () => {
+for (const retryFromRow of [false, true]) {
+  const source = retryFromRow ? '重绘后的附件下载图标' : '状态区的原生下载按钮';
+  test('98堂 Blob 读取 403 后可从' + source + '重试', async () => withSettings(new Map(), async () => {
     const dom = fixture();
     const doc = dom.window.document;
     doc.body.insertAdjacentHTML('afterbegin', '<span id="thread_subject">【ED2K丨整理】失败重试</span>');
-    doc.defaultView.fetch = async () => ({ ok: false, status: 403 });
     const link = doc.querySelector('#attach_2 a');
+    const originalGM = globalThis.GM_xmlhttpRequest;
+    let requests = 0;
     let clicks = 0;
-    link.addEventListener('click', event => { event.preventDefault(); clicks++; });
-    const root = toolbar(dom);
-    const icon = root.querySelectorAll('[data-action="download-attachment"]')[1];
-    icon.click();
-    await new Promise(resolve => dom.window.setTimeout(resolve, 15));
-    assert.equal(clicks, 0);
-    assert.equal(icon.dataset.downloadState, undefined);
-    assert.match(root.querySelector('.status').textContent, /HTTP 403/);
-    const fallback = root.querySelector('[data-action="native-download-fallback"]');
-    assert.ok(fallback);
-    fallback.click();
-    assert.equal(clicks, 1);
-    assert.equal(icon.dataset.downloadState, 'started');
-    dom.window.close();
-  });
-});
+    globalThis.GM_xmlhttpRequest = options => {
+      requests++;
+      assert.equal(options.url, link.href);
+      options.onload({ status: 403 });
+    };
+    link.addEventListener('click', event => {
+      event.preventDefault();
+      assert.equal(link.getAttribute('download'), '失败重试.txt');
+      clicks++;
+    });
+    try {
+      const root = toolbar(dom);
+      const getIcon = shadow => shadow.querySelectorAll('[data-action="download-attachment"]')[1];
+      const icon = getIcon(root);
+      icon.click();
+      await new Promise(resolve => setImmediate(resolve));
+      assert.equal(clicks, 0);
+      assert.equal(icon.dataset.downloadState, undefined);
+      assert.equal(icon.title, '使用原生下载：资源链接.txt');
+      assert.match(root.querySelector('.status').textContent, /HTTP 403/);
+      const fallback = root.querySelector('[data-action="native-download-fallback"]');
+      assert.ok(fallback);
+
+      const retryIcon = retryFromRow ? getIcon(installSehuatangToolbar(doc).shadowRoot) : icon;
+      assert.equal(retryIcon.title, '使用原生下载：资源链接.txt');
+      (retryFromRow ? retryIcon : fallback).click();
+      assert.equal(clicks, 1);
+      assert.equal(requests, 1);
+      assert.equal(retryIcon.dataset.downloadState, 'started');
+      assert.equal(link.hasAttribute('download'), false);
+    } finally {
+      if (originalGM === undefined) delete globalThis.GM_xmlhttpRequest;
+      else globalThis.GM_xmlhttpRequest = originalGM;
+      dom.window.close();
+    }
+  }));
+}

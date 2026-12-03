@@ -83,11 +83,15 @@ test('98堂：优先使用 GM_xmlhttpRequest 绕开页面 fetch 限制，保留 
   };
   globalThis.GM_xmlhttpRequest = options => {
     calls.push(options);
-    queueMicrotask(() => options.onload({
+    const hasSession = options.fetch === true
+      && options.cookiePartition?.topLevelSite === doc.location.origin
+      && options.anonymous === false;
+    queueMicrotask(() => options.onload(hasSession ? {
       status: 200,
-      responseHeaders: 'content-type: text/plain; charset=UTF-8\\r\\ncontent-disposition: attachment; filename="original.txt"',
+      finalUrl: 'https://cdn.example/attachment.txt',
+      responseHeaders: 'content-type: text/plain; charset=UTF-8\r\ncontent-disposition: attachment; filename="original.txt"',
       response: new Blob(['ed2k://example'], { type: 'text/plain' }),
-    }));
+    } : { status: 403 }));
   };
   try {
     const result = await downloadSehuatangNamedTxtBlob(doc, link, '正确的帖子名.txt');
@@ -97,12 +101,44 @@ test('98堂：优先使用 GM_xmlhttpRequest 绕开页面 fetch 限制，保留 
     assert.equal(calls[0].method, 'GET');
     assert.equal(calls[0].responseType, 'blob');
     assert.equal(calls[0].anonymous, false);
-    assert.equal(calls[0].headers.Referer, doc.location.href);
+    assert.deepEqual(calls[0].headers, { Referer: doc.location.href });
     assert.deepEqual(saved, ['正确的帖子名.txt']);
   } finally {
     if (originalGM === undefined) delete globalThis.GM_xmlhttpRequest;
     else globalThis.GM_xmlhttpRequest = originalGM;
     dom.window.HTMLAnchorElement.prototype.click = originalClick;
+    dom.window.close();
+  }
+});
+
+test('98堂：请求管理器忽略 fetch 超时也会终止请求，不保存迟到的响应', async () => {
+  const dom = new JSDOM('<body><a href="forum.php?mod=attachment&aid=signed">TXT</a></body>', {
+    url: 'https://www.sehuatang.org/forum.php?mod=viewthread&tid=3726253',
+  });
+  const { window } = dom;
+  const originalGM = globalThis.GM_xmlhttpRequest;
+  let expire, options;
+  let aborts = 0;
+  window.setTimeout = (callback, delay) => {
+    assert.equal(delay, 20000);
+    expire = callback;
+    return 1;
+  };
+  window.clearTimeout = id => assert.equal(id, 1);
+  globalThis.GM_xmlhttpRequest = request => {
+    options = request;
+    return { abort() { aborts++; options.onabort(); } };
+  };
+  try {
+    const doc = window.document;
+    const pending = downloadSehuatangNamedTxtBlob(doc, doc.querySelector('a'), '帖子标题.txt');
+    expire();
+    options.onload({ status: 200, response: new Blob(['valid text']) });
+    await assert.rejects(pending, /读取附件超时/);
+    assert.equal(aborts, 1);
+  } finally {
+    if (originalGM === undefined) delete globalThis.GM_xmlhttpRequest;
+    else globalThis.GM_xmlhttpRequest = originalGM;
     dom.window.close();
   }
 });

@@ -9,18 +9,31 @@ function requestSehuatangBlob(document, url) {
   if (typeof GM_xmlhttpRequest === 'function') {
     return new Promise((resolve, reject) => {
       let settled = false;
+      let request;
+      const timeoutError = () => new Error('读取附件超时');
       const finish = (fn, value) => {
         if (settled) return;
         settled = true;
+        view.clearTimeout(timer);
         fn(value);
       };
+      // Chrome's Tampermonkey fetch mode does not enforce the API timeout.
+      const timeout = 20000;
+      const timer = view.setTimeout(() => {
+        finish(reject, timeoutError());
+        request?.abort?.();
+      }, timeout);
       try {
-        GM_xmlhttpRequest({
+        request = GM_xmlhttpRequest({
           method: 'GET',
           url,
           responseType: 'blob',
-          timeout: 20000,
+          timeout,
           anonymous: false,
+          // Use the forum tab's cookie context in Tampermonkey's background request.
+          // The partition option takes effect in fetch mode on Chromium.
+          fetch: true,
+          cookiePartition: { topLevelSite: document.location.origin },
           // Discuz may check the referring thread. Never transmit cookies or
           // authentication tokens manually.
           headers: { Referer: document.location.href },
@@ -34,7 +47,7 @@ function requestSehuatangBlob(document, url) {
           },
           onerror: (error) => finish(reject, new Error('脚本管理器请求附件失败：'
             + (error?.error || error?.message || '网络或网站限制'))),
-          ontimeout: () => finish(reject, new Error('读取附件超时')),
+          ontimeout: () => finish(reject, timeoutError()),
           onabort: () => finish(reject, new Error('附件请求已取消')),
         });
       } catch (error) {

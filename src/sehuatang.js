@@ -345,7 +345,7 @@ export function openSehuatangSettings(document = globalThis.document, { embedded
       </label>
       <label style="display:flex;align-items:flex-start;gap:9px;margin-bottom:12px">
         <input type="checkbox" data-setting="rename-text" style="margin-top:3px">
-        <span><strong>下载 TXT 附件按帖子标题命名</strong><small style="display:block;color:#64748b;margin-top:3px">默认开启。主要 TXT 优先通过脚本管理器读取 Blob 并按帖子标题下载，无需选择 Chrome 下载文件夹；目录、清单及 ZIP 保持原名和原生下载方式。读取失败时提供原生下载按钮。</small></span>
+        <span><strong>下载 TXT 附件按帖子标题命名</strong><small style="display:block;color:#64748b;margin-top:3px">默认开启。主要 TXT 优先通过脚本管理器读取 Blob 并按帖子标题下载，无需选择 Chrome 下载文件夹；目录、清单及 ZIP 保持原名和原生下载方式。读取失败后，本页再次下载该附件时使用网站原生下载。</small></span>
       </label>
       <label style="display:flex;align-items:flex-start;gap:9px;margin-bottom:12px">
         <input type="checkbox" data-setting="ed2k-export" style="margin-top:3px">
@@ -432,6 +432,7 @@ export function openSehuatangSettings(document = globalThis.document, { embedded
 
 const installations = new WeakMap();
 const initiatedAttachmentsByDocument = new WeakMap();
+const nativeRetryAttachmentsByDocument = new WeakMap();
 
 export function installSehuatangToolbar(document) {
   installations.get(document)?.();
@@ -439,6 +440,8 @@ export function installSehuatangToolbar(document) {
   const view = document.defaultView;
   const initiatedAttachments = initiatedAttachmentsByDocument.get(document) || new Map();
   initiatedAttachmentsByDocument.set(document, initiatedAttachments);
+  const nativeRetryAttachments = nativeRetryAttachmentsByDocument.get(document) || new Set();
+  nativeRetryAttachmentsByDocument.set(document, nativeRetryAttachments);
   const settings = getSehuatangSettings();
   if (!isSehuatangHost(view.location) || !isThread(view.location)) return null;
   let ed2kEntries = installSehuatangEd2kExport(document);
@@ -597,6 +600,10 @@ export function installSehuatangToolbar(document) {
         if (settings.download) {
           const downloadName = sehuatangAttachmentDownloadName(document, name, settings.renameText);
           const key = `${link.href}\n${name}`;
+          const showNativeRetry = (icon) => {
+            icon.title = '使用原生下载：' + name;
+            icon.setAttribute('aria-label', icon.title);
+          };
           const showInitiated = (icon, confirmed = false) => {
             icon.dataset.downloadState = confirmed ? 'saved' : 'started';
             icon.textContent = confirmed ? '✓' : '↗';
@@ -631,7 +638,7 @@ export function installSehuatangToolbar(document) {
               const target = sehuatangAttachmentDownloadName(document, name, current.renameText);
               // The filename differs only for a main resource TXT.
               // Keep directory TXT, unchanged names, ZIP and other files native.
-              if (!/\.txt$/i.test(name) || target === name) {
+              if (target === name || nativeRetryAttachments.has(key)) {
                 nativeDownload();
                 return;
               }
@@ -641,10 +648,12 @@ export function installSehuatangToolbar(document) {
               void downloadSehuatangNamedTxtBlob(document, link, target).then(() => {
                 markStarted('已按帖子标题提交下载：' + target + '（请在浏览器下载列表确认保存结果）');
               }, (error) => {
-                // Never silently issue another GET or save error HTML as a TXT.
-                // Explicit retry provides a fresh user gesture for native download.
-                status.textContent = 'TXT 自动命名失败（网站可能限制脚本请求）：'
-                  + (error?.message || String(error)) + '。可改用原生下载：';
+                // Keep the user's next click on the native path even if the status
+                // message is replaced or the attachment list is rendered again.
+                nativeRetryAttachments.add(key);
+                showNativeRetry(icon);
+                status.textContent = 'TXT 自动命名失败（' + (error?.message || String(error))
+                  + '）。再次点击该附件的下载图标即可使用原生下载，文件名由网站决定。';
                 const fallback = createSehuatangButton(document, '使用原生下载', 'native-download-fallback');
                 fallback.style.cssText = 'margin-top:6px;padding:4px 8px;width:auto;display:block;font-size:12px';
                 fallback.addEventListener('click', nativeDownload);
@@ -656,6 +665,7 @@ export function installSehuatangToolbar(document) {
               });
             });
           if (initiatedAttachments.has(key)) showInitiated(icon, initiatedAttachments.get(key) === 'saved');
+          else if (nativeRetryAttachments.has(key)) showNativeRetry(icon);
         }
         row.append(filename, icons);
         choices.append(row);

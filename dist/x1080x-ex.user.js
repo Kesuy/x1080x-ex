@@ -1,7 +1,7 @@
 // ==UserScript==
 // @name         【x1080x 增强】下载附件和主楼图片
 // @namespace    https://github.com/Kesuy/x1080x-ex
-// @version      1.10.57
+// @version      1.10.58
 // @description  一键下载主楼资源，增强 JavClub 预览与搜索，支持 98堂附件定位与下载、可配置短语快捷回复及可拖动浮动按钮
 // @author       Kesuy
 // @homepageURL  https://github.com/Kesuy/x1080x-ex
@@ -10131,18 +10131,30 @@ ${title}`;
     if (typeof GM_xmlhttpRequest === "function") {
       return new Promise((resolve, reject) => {
         let settled = false;
+        let request;
+        const timeoutError = () => new Error("\u8BFB\u53D6\u9644\u4EF6\u8D85\u65F6");
         const finish = (fn, value) => {
           if (settled) return;
           settled = true;
+          view.clearTimeout(timer);
           fn(value);
         };
+        const timeout = 2e4;
+        const timer = view.setTimeout(() => {
+          finish(reject, timeoutError());
+          request?.abort?.();
+        }, timeout);
         try {
-          GM_xmlhttpRequest({
+          request = GM_xmlhttpRequest({
             method: "GET",
             url,
             responseType: "blob",
-            timeout: 2e4,
+            timeout,
             anonymous: false,
+            // Use the forum tab's cookie context in Tampermonkey's background request.
+            // The partition option takes effect in fetch mode on Chromium.
+            fetch: true,
+            cookiePartition: { topLevelSite: document2.location.origin },
             // Discuz may check the referring thread. Never transmit cookies or
             // authentication tokens manually.
             headers: { Referer: document2.location.href },
@@ -10155,7 +10167,7 @@ ${title}`;
               finish(resolve, { blob: result.response, type: match?.[1] || "" });
             },
             onerror: (error) => finish(reject, new Error("\u811A\u672C\u7BA1\u7406\u5668\u8BF7\u6C42\u9644\u4EF6\u5931\u8D25\uFF1A" + (error?.error || error?.message || "\u7F51\u7EDC\u6216\u7F51\u7AD9\u9650\u5236"))),
-            ontimeout: () => finish(reject, new Error("\u8BFB\u53D6\u9644\u4EF6\u8D85\u65F6")),
+            ontimeout: () => finish(reject, timeoutError()),
             onabort: () => finish(reject, new Error("\u9644\u4EF6\u8BF7\u6C42\u5DF2\u53D6\u6D88"))
           });
         } catch (error) {
@@ -10527,7 +10539,7 @@ ${title}`;
       </label>
       <label style="display:flex;align-items:flex-start;gap:9px;margin-bottom:12px">
         <input type="checkbox" data-setting="rename-text" style="margin-top:3px">
-        <span><strong>\u4E0B\u8F7D TXT \u9644\u4EF6\u6309\u5E16\u5B50\u6807\u9898\u547D\u540D</strong><small style="display:block;color:#64748b;margin-top:3px">\u9ED8\u8BA4\u5F00\u542F\u3002\u4E3B\u8981 TXT \u4F18\u5148\u901A\u8FC7\u811A\u672C\u7BA1\u7406\u5668\u8BFB\u53D6 Blob \u5E76\u6309\u5E16\u5B50\u6807\u9898\u4E0B\u8F7D\uFF0C\u65E0\u9700\u9009\u62E9 Chrome \u4E0B\u8F7D\u6587\u4EF6\u5939\uFF1B\u76EE\u5F55\u3001\u6E05\u5355\u53CA ZIP \u4FDD\u6301\u539F\u540D\u548C\u539F\u751F\u4E0B\u8F7D\u65B9\u5F0F\u3002\u8BFB\u53D6\u5931\u8D25\u65F6\u63D0\u4F9B\u539F\u751F\u4E0B\u8F7D\u6309\u94AE\u3002</small></span>
+        <span><strong>\u4E0B\u8F7D TXT \u9644\u4EF6\u6309\u5E16\u5B50\u6807\u9898\u547D\u540D</strong><small style="display:block;color:#64748b;margin-top:3px">\u9ED8\u8BA4\u5F00\u542F\u3002\u4E3B\u8981 TXT \u4F18\u5148\u901A\u8FC7\u811A\u672C\u7BA1\u7406\u5668\u8BFB\u53D6 Blob \u5E76\u6309\u5E16\u5B50\u6807\u9898\u4E0B\u8F7D\uFF0C\u65E0\u9700\u9009\u62E9 Chrome \u4E0B\u8F7D\u6587\u4EF6\u5939\uFF1B\u76EE\u5F55\u3001\u6E05\u5355\u53CA ZIP \u4FDD\u6301\u539F\u540D\u548C\u539F\u751F\u4E0B\u8F7D\u65B9\u5F0F\u3002\u8BFB\u53D6\u5931\u8D25\u540E\uFF0C\u672C\u9875\u518D\u6B21\u4E0B\u8F7D\u8BE5\u9644\u4EF6\u65F6\u4F7F\u7528\u7F51\u7AD9\u539F\u751F\u4E0B\u8F7D\u3002</small></span>
       </label>
       <label style="display:flex;align-items:flex-start;gap:9px;margin-bottom:12px">
         <input type="checkbox" data-setting="ed2k-export" style="margin-top:3px">
@@ -10628,12 +10640,15 @@ ${title}`;
   }
   var installations = /* @__PURE__ */ new WeakMap();
   var initiatedAttachmentsByDocument = /* @__PURE__ */ new WeakMap();
+  var nativeRetryAttachmentsByDocument = /* @__PURE__ */ new WeakMap();
   function installSehuatangToolbar(document2) {
     installations.get(document2)?.();
     document2.getElementById(TOOLBAR_ID)?.remove();
     const view = document2.defaultView;
     const initiatedAttachments = initiatedAttachmentsByDocument.get(document2) || /* @__PURE__ */ new Map();
     initiatedAttachmentsByDocument.set(document2, initiatedAttachments);
+    const nativeRetryAttachments = nativeRetryAttachmentsByDocument.get(document2) || /* @__PURE__ */ new Set();
+    nativeRetryAttachmentsByDocument.set(document2, nativeRetryAttachments);
     const settings = getSehuatangSettings();
     if (!isSehuatangHost(view.location) || !isThread(view.location)) return null;
     let ed2kEntries = installSehuatangEd2kExport(document2);
@@ -10794,6 +10809,10 @@ ${title}`;
             const downloadName = sehuatangAttachmentDownloadName(document2, name, settings.renameText);
             const key = `${link.href}
 ${name}`;
+            const showNativeRetry = (icon2) => {
+              icon2.title = "\u4F7F\u7528\u539F\u751F\u4E0B\u8F7D\uFF1A" + name;
+              icon2.setAttribute("aria-label", icon2.title);
+            };
             const showInitiated = (icon2, confirmed = false) => {
               icon2.dataset.downloadState = confirmed ? "saved" : "started";
               icon2.textContent = confirmed ? "\u2713" : "\u2197";
@@ -10831,7 +10850,7 @@ ${name}`;
                   }
                 };
                 const target = sehuatangAttachmentDownloadName(document2, name, current.renameText);
-                if (!/\.txt$/i.test(name) || target === name) {
+                if (target === name || nativeRetryAttachments.has(key)) {
                   nativeDownload();
                   return;
                 }
@@ -10841,7 +10860,9 @@ ${name}`;
                 void downloadSehuatangNamedTxtBlob(document2, link, target).then(() => {
                   markStarted("\u5DF2\u6309\u5E16\u5B50\u6807\u9898\u63D0\u4EA4\u4E0B\u8F7D\uFF1A" + target + "\uFF08\u8BF7\u5728\u6D4F\u89C8\u5668\u4E0B\u8F7D\u5217\u8868\u786E\u8BA4\u4FDD\u5B58\u7ED3\u679C\uFF09");
                 }, (error) => {
-                  status.textContent = "TXT \u81EA\u52A8\u547D\u540D\u5931\u8D25\uFF08\u7F51\u7AD9\u53EF\u80FD\u9650\u5236\u811A\u672C\u8BF7\u6C42\uFF09\uFF1A" + (error?.message || String(error)) + "\u3002\u53EF\u6539\u7528\u539F\u751F\u4E0B\u8F7D\uFF1A";
+                  nativeRetryAttachments.add(key);
+                  showNativeRetry(icon);
+                  status.textContent = "TXT \u81EA\u52A8\u547D\u540D\u5931\u8D25\uFF08" + (error?.message || String(error)) + "\uFF09\u3002\u518D\u6B21\u70B9\u51FB\u8BE5\u9644\u4EF6\u7684\u4E0B\u8F7D\u56FE\u6807\u5373\u53EF\u4F7F\u7528\u539F\u751F\u4E0B\u8F7D\uFF0C\u6587\u4EF6\u540D\u7531\u7F51\u7AD9\u51B3\u5B9A\u3002";
                   const fallback = createSehuatangButton(document2, "\u4F7F\u7528\u539F\u751F\u4E0B\u8F7D", "native-download-fallback");
                   fallback.style.cssText = "margin-top:6px;padding:4px 8px;width:auto;display:block;font-size:12px";
                   fallback.addEventListener("click", nativeDownload);
@@ -10854,6 +10875,7 @@ ${name}`;
               }
             );
             if (initiatedAttachments.has(key)) showInitiated(icon, initiatedAttachments.get(key) === "saved");
+            else if (nativeRetryAttachments.has(key)) showNativeRetry(icon);
           }
           row.append(filename, icons);
           choices.append(row);
