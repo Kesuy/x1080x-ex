@@ -1,4 +1,3 @@
-import { assertAutomaticRequestAllowed, checkAutomaticResponse } from './request-manager.js';
 import { preparePreviewForNativeSave } from './preview-native-save.js';
 import { isX1080xPreviewEnabled } from './preview-visibility.js';
 import { getThreadHeadingText, parseThreadTitle } from './core.js';
@@ -80,7 +79,6 @@ function requestText(url, gmRequest, referer = '', timeoutMs = REQUEST_TIMEOUT) 
       reject(new Error('当前 userscript 管理器不支持 GM_xmlhttpRequest'));
       return;
     }
-    try { assertAutomaticRequestAllowed(url); } catch (error) { reject(error); return; }
     gmRequest({
       method: 'GET',
       url,
@@ -91,9 +89,8 @@ function requestText(url, gmRequest, referer = '', timeoutMs = REQUEST_TIMEOUT) 
         ...(referer ? { Referer: referer } : {}),
       },
       onload(response) {
-        try { checkAutomaticResponse(url, response); } catch (error) { reject(error); return; }
         if (response.status >= 400 || response.status === 0) {
-          reject(Object.assign(new Error(`请求失败（HTTP ${response.status || 0}）`), { status: response.status || 0, retryable: !response.status || response.status >= 500 }));
+          reject(new Error(`请求失败（HTTP ${response.status || 0}）`));
           return;
         }
         resolve({
@@ -102,8 +99,8 @@ function requestText(url, gmRequest, referer = '', timeoutMs = REQUEST_TIMEOUT) 
           responseHeaders: response.responseHeaders || '',
         });
       },
-      onerror: () => reject(Object.assign(new Error('网络请求失败'), { retryable: true })),
-      ontimeout: () => reject(Object.assign(new Error('网络请求超时'), { retryable: true })),
+      onerror: () => reject(new Error('网络请求失败')),
+      ontimeout: () => reject(new Error('网络请求超时')),
     });
   });
 }
@@ -203,8 +200,7 @@ async function resolveHdblogReferTarget(document, referUrl, articleUrl, gmReques
     if (location && !isHdblogReferUrl(location, referUrl)) return location;
     const htmlTarget = redirectFromHtml(response.html, referUrl, document);
     return htmlTarget && !isHdblogReferUrl(htmlTarget, referUrl) ? htmlTarget : '';
-  } catch (error) {
-    if (error?.restricted) throw error;
+  } catch {
     return '';
   }
 }
@@ -535,8 +531,7 @@ export async function fetchHdblogPreviewForCode(
         if (imageUrls.length) break;
         shouldRetry = true;
       } catch (error) {
-        if (error?.restricted) throw error;
-        shouldRetry = error?.retryable === true || error?.status >= 500;
+        shouldRetry = true;
         console.warn('[x1080x-ex] matched JavClub article Preview loading failed', {
           code: normalizedCode, articleUrl, attempt: attempt + 1,
           error: error?.message || String(error),
@@ -689,10 +684,6 @@ export async function installAgaghhhHdblogPreview(
     try {
       result = await fetchHdblogPreviewWithRetries(code, gmRequest, document);
     } catch (error) {
-      if (error?.restricted) {
-        previewLookups.set(document, { key, result: null, promise: null });
-        return null;
-      }
       console.warn('[x1080x-ex] JavClub Preview search/loading failed', {
         code, error: error?.message || String(error),
       });

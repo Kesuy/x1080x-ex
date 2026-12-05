@@ -1,4 +1,3 @@
-import { assertAutomaticRequestAllowed, checkAutomaticResponse, stopAutomaticRequests, restrictionError } from './request-manager.js';
 import { renderDownloadIcon } from './download-icon.js';
 import { installJavclubTopPagination } from './javclub-top-pagination.js';
 import { registerSettingsTool } from './settings-actions.js';
@@ -1311,7 +1310,6 @@ async function openCurrentPageThreads(button) {
 
   const onCloudflare = (event) => {
     if (!event || event.sessionId !== state.sessionId || state.cfChallenge) return;
-    stopAutomaticRequests(event.url, restrictionError(403));
     state.cfChallenge = event;
     // Do not retain an unverified challenge page as an already browsed item.
     const historyId = batchOpenHistoryId(event.url);
@@ -1347,11 +1345,6 @@ async function openCurrentPageThreads(button) {
     for (const [index, thread] of threads.entries()) {
       checkCloudflare();
       if (state.cancelled) break;
-      try { assertAutomaticRequestAllowed(thread.url); } catch (error) {
-        state.cancelled = true;
-        window.alert(error.message);
-        break;
-      }
 
       renderCompactBatchControl(button, 'batch',
         `停止后台打开（${opened}/${threads.length}）`,
@@ -2093,19 +2086,26 @@ function refreshBatchProgressLocatorButton(button = document.getElementById(BATC
   button.style.background = '#6d7d87';
 }
 
-async function requestBatchListPageHtml(url) {
-  assertAutomaticRequestAllowed(url);
+function rejectRestrictedBatchResponse(status, html = '', challengeHeader = '') {
+  const challenged = /\bchallenge\b/i.test(challengeHeader)
+    || (html && isCloudflareChallengePage(new window.DOMParser().parseFromString(html, 'text/html')));
+  if (status === 403 || status === 429 || challenged) {
+    throw Object.assign(new Error(challenged ? '网站要求验证，已停止定位浏览进度' : `HTTP ${status}：网站限制访问，已停止定位浏览进度`), { restricted: true });
+  }
+}
+
+export async function requestBatchListPageHtml(url) {
   let lastError = null;
   if (typeof window.fetch === 'function') {
     try {
       const response = await window.fetch(url, { credentials: 'include' });
-      checkAutomaticResponse(url, response);
-      if (!response.ok) throw Object.assign(new Error(`HTTP ${response.status}`), { status: response.status });
+      rejectRestrictedBatchResponse(response.status, '', response.headers?.get?.('cf-mitigated'));
+      if (!response.ok) throw new Error(`HTTP ${response.status}`);
       const html = await response.text();
-      checkAutomaticResponse(url, { status: response.status, headers: response.headers, responseText: html });
+      rejectRestrictedBatchResponse(response.status, html);
       return html;
     } catch (error) {
-      if (error?.restricted || error?.status) throw error;
+      if (error?.restricted) throw error;
       lastError = error;
     }
   }
@@ -2118,12 +2118,12 @@ async function requestBatchListPageHtml(url) {
       url,
       timeout: 15000,
       onload: (response) => {
-        try { checkAutomaticResponse(url, response); } catch (error) { reject(error); return; }
-        if (response.status < 200 || response.status >= 400) {
-          reject(new Error(`HTTP ${response.status}`));
-        } else {
-          resolve(response.responseText || '');
-        }
+        try {
+          const challengeHeader = String(response.responseHeaders || '').match(/^cf-mitigated:\s*([^\r\n]+)/im)?.[1];
+          rejectRestrictedBatchResponse(response.status, response.responseText || '', challengeHeader);
+          if (response.status < 200 || response.status >= 400) reject(new Error(`HTTP ${response.status}`));
+          else resolve(response.responseText || '');
+        } catch (error) { reject(error); }
       },
       ontimeout: () => reject(new Error('读取分页超时')),
       onerror: (error) => reject(new Error(error?.error || '无法读取分页')),
@@ -2211,9 +2211,7 @@ async function locateCurrentBatchProgress(button, { resumed = false } = {}) {
     ];
     let result = null;
     let firstUnreadable = null;
-    let remainingPages = 120;
     for (const plan of plans) {
-      if (remainingPages <= 0) break;
       const attempt = await scanBatchProgressPages({
         startUrl: plan.startUrl,
         currentUrl: location.href,
@@ -2224,7 +2222,7 @@ async function locateCurrentBatchProgress(button, { resumed = false } = {}) {
         getId: batchOpenHistoryId,
         getIds: batchThreadHistoryKeys,
         getScope: batchProgressScopeKey,
-        maxPages: Math.min(plan.maxPages, remainingPages),
+        maxPages: plan.maxPages,
         onProgress: ({ checked, opened, unopened }) => {
           if (plan.saved) savedPageReadable = true;
           renderCompactBatchControl(button, 'locator',
@@ -2235,7 +2233,6 @@ async function locateCurrentBatchProgress(button, { resumed = false } = {}) {
       });
       if (scan.cancelled || attempt.status === 'cancelled') return;
       result = attempt;
-      remainingPages -= Math.max(1, Number(attempt.inspected || attempt.checked || 0));
       if (attempt.status === 'unreadable' && !firstUnreadable) firstUnreadable = attempt;
       if (attempt.status === 'found') break;
       // An obsolete saved page should never block the normal scan.
@@ -2683,6 +2680,9 @@ if (isAllowedHost(location.hostname, getConfiguredDomains())) {
   watchBatchCloudflareChallenge(document, location.href);
   // A Cloudflare interstitial is not a successfully visited thread.
   if (!isCloudflareChallengePage(document)) {
+  const expandHdblogPreview = typeof GM_getValue !== 'function'
+    || GM_getValue(HDBLOG_EXPAND_PREVIEW_IMAGES_KEY, true) !== false;
+  if (expandHdblogPreview) expandHdblogPreviewImages();
   if (isThreadPage()) {
     if (isAgaghhhHost(location) && isBatchOpenHistoryEnabled()
       && (!/^\/resources\/[a-z0-9]+\/?$/i.test(location.pathname)

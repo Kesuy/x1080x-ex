@@ -1,4 +1,3 @@
-import { stopAutomaticRequests, restrictionError } from './request-manager.js';
 // Keep background-tab challenge detection separate from the batch opener.
 // This reports a challenge; it never tries to solve or bypass Cloudflare.
 export const BATCH_CF_SESSION_KEY = 'x1080x-ex:batch-cf-session-v1';
@@ -11,10 +10,12 @@ export function isCloudflareChallengePage(document) {
     + 'form[action*="/cdn-cgi/challenge-platform/"], [id^="cf-chl-widget-"]'
   )) return true;
 
+  const body = String(document.body?.textContent || '').slice(0, 8000);
+  if (/sorry,? you have been blocked/i.test(body)
+      && /(?:why have i been blocked|cloudflare ray id|you are unable to access)/i.test(body)) return true;
   const title = String(document.title || '').trim();
   const titleSignals = /just a moment|attention required|one more step|请稍候|請稍候|稍等片刻|安全验证|安全驗證/i.test(title);
   if (!titleSignals) return false;
-  const body = String(document.body?.textContent || '').slice(0, 4000);
   return /cloudflare|verify (?:you are|that you are) human|checking your browser|checking if the site connection is secure|正在检查|正在檢查|验证您是人类|驗證您是人類|人机验证|人機驗證|请确认您是真人|請確認您是真人/i.test(body)
     || Boolean(document.querySelector('iframe[src*="challenges.cloudflare.com"], .cf-turnstile'));
 }
@@ -42,7 +43,6 @@ export function reportBatchCloudflareChallenge(
 ) {
   if (typeof read !== 'function' || typeof write !== 'function'
     || !isCloudflareChallengePage(document)) return false;
-  stopAutomaticRequests(pageUrl, restrictionError(403));
   const session = read(BATCH_CF_SESSION_KEY, null);
   if (!session || !session.id || !Array.isArray(session.urls)
     || !Number.isFinite(session.updatedAt)
