@@ -860,12 +860,11 @@ async function hasUsableHdblogPreview(document, request) {
   const range = hdblogPreviewRange(document);
   if (!range) return false;
 
-  const expanded = [...range.content.querySelectorAll('img[data-x1080x-preview-state]')]
-    .filter(image => inHdblogPreviewRange(range, image));
-  if (expanded.some(image => image.dataset.x1080xPreviewState === 'loaded' && image.naturalWidth > 0)) return true;
-  // Pending or failed image requests are not proof of absence. Do not start
-  // another provider automatically while access/network status is unknown.
-  if (expanded.length) return null;
+  if ([...range.content.querySelectorAll(
+    'img[data-x1080x-preview-large="1"], img[data-x1080x-preview-expanded="1"]'
+  )].some((image) => inHdblogPreviewRange(range, image))) {
+    return true;
+  }
 
   const anchors = [...range.content.querySelectorAll('a[href]')]
     .filter((anchor) => inHdblogPreviewRange(range, anchor));
@@ -970,7 +969,7 @@ export async function installHdblogJavfreeFallback(
   }
 
   try {
-    if ((await hasUsableHdblogPreview(document, request)) !== false) return null;
+    if (await hasUsableHdblogPreview(document, request)) return null;
     return renderHdblogJavfreePreview(
       document,
       await fetchJavfreePreviewForCode(code, request, document)

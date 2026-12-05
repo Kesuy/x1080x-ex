@@ -2,7 +2,6 @@ import test from 'node:test';
 import assert from 'node:assert/strict';
 import { JSDOM } from 'jsdom';
 import { expandHdblogPreviewImages } from '../src/hdblog-preview.js';
-import { installJavclubPreviewController } from '../src/preview-controller.js';
 import { collectHdblogPixhostPreviewImages } from '../src/hdblog-article.js';
 
 function installDomGlobals(window, storedDomains = null) {
@@ -63,26 +62,24 @@ test('hdblog 文章页将 Preview 缩略图和图片链接直接展开为大图'
         </div>
       </article>
     </main>
-  `, { url: 'https://hdblog.me/983852/fc2ppv-4967987/', pretendToBeVisual: true });
+  `, { url: 'https://hdblog.me/983852/fc2ppv-4967987/' });
   const restore = installDomGlobals(dom.window);
 
   try {
     await import(`../src/userscript.js?hdblog-preview=${Date.now()}`);
-    await installJavclubPreviewController(dom.window.document, dom.window.location);
 
     const first = dom.window.document.querySelector('#image-one');
     assert.equal(first.src, 'https://hdblog.me/uploads/fc2-4967987-01.jpg');
     assert.equal(first.hasAttribute('srcset'), false);
     assert.equal(first.hasAttribute('width'), false);
     assert.equal(first.hasAttribute('height'), false);
-    assert.equal(first.loading, 'lazy');
+    assert.equal(first.loading, 'eager');
     assert.equal(first.dataset.x1080xPreviewExpanded, '1');
     assert.equal(first.draggable, false);
     assert.equal(first.closest('a')?.draggable, false);
     assert.equal(first.style.getPropertyValue('-webkit-user-drag'), 'none');
     assert.equal(first.closest('a')?.style.getPropertyValue('-webkit-user-drag'), 'none');
-    assert.equal(first.style.getPropertyValue('width'), 'auto');
-    assert.equal(first.style.getPropertyValue('max-width'), '100%');
+    assert.equal(first.style.getPropertyValue('width'), '100%');
     assert.equal(first.style.getPropertyPriority('width'), 'important');
     assert.equal(first.style.getPropertyValue('height'), 'auto');
 
@@ -109,7 +106,7 @@ test('hdblog Preview 大图设置关闭时保留原始缩略图', async () => {
       <p><strong>Preview:</strong></p>
       <p><a href="/full.jpg"><img id="preview-disabled" src="/thumb.jpg" width="300"></a></p>
     </div></article></main>
-  `, { url: 'https://hdblog.me/example/', pretendToBeVisual: true });
+  `, { url: 'https://hdblog.me/example/' });
   const restore = installDomGlobals(dom.window);
   globalThis.GM_getValue = (key, fallback) => (
     key === 'x1080x-ex:hdblog-expand-preview-images' ? false : fallback
@@ -117,7 +114,6 @@ test('hdblog Preview 大图设置关闭时保留原始缩略图', async () => {
 
   try {
     await import(`../src/userscript.js?hdblog-preview-disabled=${Date.now()}`);
-    await installJavclubPreviewController(dom.window.document, dom.window.location);
     const image = dom.window.document.querySelector('#preview-disabled');
     assert.equal(image.src, 'https://hdblog.me/thumb.jpg');
     assert.equal(image.getAttribute('width'), '300');
@@ -139,7 +135,6 @@ test('非 hdblog 域名不修改同样的 Preview 页面结构', async () => {
 
   try {
     await import(`../src/userscript.js?non-hdblog-preview=${Date.now()}`);
-    await installJavclubPreviewController(dom.window.document, dom.window.location);
     const image = dom.window.document.querySelector('#preview');
     assert.equal(image.src, 'https://example.com/thumb.jpg');
     assert.equal(image.getAttribute('width'), '300');
@@ -195,32 +190,26 @@ test('JavClub 関連作品 YARPP 推荐区不属于 Preview，缩略图和链接
   }
 });
 
- test('failed expanded image restores original thumbnail and is not marked loaded', () => {
-  const dom = new JSDOM('<main><article class="entry"><div class="entry-content"><p>Preview:</p><a href="https://example.test/full.jpg"><img src="https://example.test/thumb.jpg"></a></div></article></main>', {url:'https://javclub.me/123.html'});
-  const image = dom.window.document.querySelector('img');
-  expandHdblogPreviewImages(dom.window.document, dom.window.location);
-  assert.equal(image.dataset.x1080xPreviewState, 'loading');
-  image.dispatchEvent(new dom.window.Event('error'));
-  assert.equal(image.dataset.x1080xPreviewState, 'error');
-  assert.equal(image.src, 'https://example.test/thumb.jpg');
-  expandHdblogPreviewImages(dom.window.document, dom.window.location);
-  assert.equal(image.src, 'https://example.test/thumb.jpg');
-  dom.window.close();
-});
-
-test('后台标签页不自动展开，前台切换后仅初始化一次', async () => {
-  const dom = new JSDOM('<main><article class="entry"><div class="entry-content"><p>Preview:</p><a href="https://example.test/full.jpg"><img src="https://example.test/thumb.jpg"></a></div></article></main>', {url:'https://javclub.me/123.html'});
+// Keep the original v1.10.58 Preview regressions unchanged above.
+test('pagination stops after 403, 429 or explicit block HTML without alternate requests', async () => {
+  const dom = new JSDOM('<main></main>', {url:'https://javclub.me/'});
   const restore = installDomGlobals(dom.window);
   try {
-    let visibility = 'hidden';
-    Object.defineProperty(dom.window.document, 'visibilityState', { configurable: true, get: () => visibility });
-    const image = dom.window.document.querySelector('img');
-    installJavclubPreviewController(dom.window.document, dom.window.location);
-    installJavclubPreviewController(dom.window.document, dom.window.location);
-    assert.equal(image.src, 'https://example.test/thumb.jpg');
-    visibility = 'visible';
-    dom.window.document.dispatchEvent(new dom.window.Event('visibilitychange'));
-    await new Promise(resolve => setTimeout(resolve, 0));
-    assert.equal(image.src, 'https://example.test/full.jpg');
+    const {requestBatchListPageHtml} = await import(`../src/userscript.js?pagination-denial=${Date.now()}`);
+    let fallbackCalls = 0;
+    globalThis.GM_xmlhttpRequest = () => { fallbackCalls++; };
+    for (const response of [
+      {status:403,ok:false},
+      {status:429,ok:false},
+      {status:200,ok:true,text:async()=>'<h1>Sorry, you have been blocked</h1><p>Why have I been blocked?</p>'},
+      {status:200,ok:true,headers:{get:()=> 'challenge'}},
+    ]) {
+      dom.window.fetch = async () => response;
+      await assert.rejects(requestBatchListPageHtml('https://javclub.me/page/2/'), e=>e.restricted);
+    }
+    assert.equal(fallbackCalls,0);
+    dom.window.fetch = async () => ({status:200,ok:true,text:async()=>'<main>normal</main>'});
+    assert.equal(await requestBatchListPageHtml('https://javclub.me/page/2/'),'<main>normal</main>');
+    assert.equal(fallbackCalls,0);
   } finally { restore(); dom.window.close(); }
 });

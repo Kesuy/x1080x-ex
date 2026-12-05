@@ -30,8 +30,7 @@ export async function retryJavclubPreviewRequest(operation, retryCount = 0) {
     } catch (error) {
       const status = Number(error?.status || 0);
       const retryable = error?.retryable === true || status >= 500;
-      if (error?.restricted || status === 403 || status === 429 || !retryable || attempt >= maxRetries) throw error;
-      await new Promise(resolve => setTimeout(resolve, Math.min(1000 * 2 ** attempt, 10000)));
+      if (!retryable || attempt >= maxRetries) throw error;
     }
   }
 }

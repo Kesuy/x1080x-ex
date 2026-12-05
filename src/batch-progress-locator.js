@@ -258,6 +258,8 @@ export async function scanBatchProgressPages({
       try {
         html = await loadPage(normalized);
       } catch (error) {
+        // An explicit server refusal must stop the scan, even with an earlier candidate.
+        if (error?.restricted) throw error;
         if (arrivedViaInferredLink && checked > 0) {
           // Preserve the previously confirmed mixed visited/unvisited page
           // if a *speculatively inferred* next page cannot be loaded. It is
