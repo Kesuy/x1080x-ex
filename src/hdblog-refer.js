@@ -214,7 +214,8 @@ function inPreviewRange(range, node) {
 export async function resolveHdblogPreviewReferLinks(
   document,
   locationObject = document?.location,
-  gmRequest = globalThis.GM_xmlhttpRequest
+  gmRequest = globalThis.GM_xmlhttpRequest,
+  { expand = true } = {}
 ) {
   const range = previewRange(document, locationObject);
   if (!range) return 0;
@@ -231,15 +232,17 @@ export async function resolveHdblogPreviewReferLinks(
 
   const { timeoutMs, retryCount } = getJavclubPreviewLoadingSettings();
   const results = await mapSequential(anchors, async ({ anchor, referUrl }) => {
+    if (!isHdblogPreviewExpansionEnabled()) return false;
     const target = await resolveHdblogReferUrl(document, referUrl, gmRequest, timeoutMs, retryCount);
     if (!target) return false;
     anchor.dataset.x1080xHdblogReferUrl = referUrl;
     anchor.href = target;
+    if (isHdblogPreviewExpansionEnabled()) expandHdblogPreviewImages(document, locationObject, {externalOnly: true});
     return true;
   });
 
   const resolved = results.filter(Boolean).length;
-  if (resolved) {
+  if (resolved && expand) {
     try { assertAutomaticRequestAllowed(locationObject.href); } catch { return resolved; }
     expandHdblogPreviewImages(document, locationObject);
     await expandHdblogPixhostPreviewImages(document, locationObject, gmRequest);
@@ -250,8 +253,9 @@ export async function resolveHdblogPreviewReferLinks(
 export function installHdblogReferResolver(
   document = globalThis.document,
   locationObject = globalThis.location,
-  gmRequest = globalThis.GM_xmlhttpRequest
+  gmRequest = globalThis.GM_xmlhttpRequest,
+  options = {}
 ) {
   if (!document || !isHdblogHostname(locationObject?.hostname) || !isHdblogPreviewExpansionEnabled()) return;
-  return resolveHdblogPreviewReferLinks(document, locationObject, gmRequest);
+  return resolveHdblogPreviewReferLinks(document, locationObject, gmRequest, options);
 }

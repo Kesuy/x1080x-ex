@@ -68,3 +68,11 @@ test('maps a redirected Cloudflare challenge back to the original resource', () 
   assert.equal(store.get(BATCH_CF_EVENT_KEY)?.challengeUrl, redirected);
   doc.window.close();
 });
+
+test('detects explicit Cloudflare block page with the screenshot wording', () => {
+  const blocked = new JSDOM('<title>Access denied</title><h1>Sorry, you have been blocked</h1><h2>You are unable to access javclub.me</h2><p>Why have I been blocked?</p>');
+  const normal = new JSDOM('<title>Normal article</title><p>Sorry, you have been blocked</p>');
+  assert.equal(isCloudflareChallengePage(blocked.window.document), true);
+  assert.equal(isCloudflareChallengePage(normal.window.document), false);
+  blocked.window.close(); normal.window.close();
+});

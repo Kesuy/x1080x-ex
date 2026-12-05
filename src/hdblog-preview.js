@@ -1,5 +1,4 @@
-import { mapSequential } from './request-manager.js';
-import { isPixhostRemovedPlaceholder } from './preview-image-health.js';
+import { mapSequential, isJavclubRequestUrl, isAutomaticRequestAllowed } from './request-manager.js';
 import { isPixhostShowUrl, resolvePixhostShowUrl } from './pixhost.js';
 import { isHdblogPreviewExpansionEnabled } from './hdblog-article.js';
 import { getJavclubPreviewLoadingSettings } from './javclub-preview-loading.js';
@@ -31,6 +30,13 @@ function absoluteHttpUrl(document, value) {
   }
 }
 
+function isUnresolvedRefer(document, anchor) {
+  const url = absoluteHttpUrl(document, anchor?.getAttribute('href'));
+  return url && isJavclubRequestUrl(url) && /^\/refer\//i.test(new URL(url).pathname);
+}
+function canLoadPreviewUrl(url, externalOnly) {
+  return Boolean(url) && (!externalOnly || !isJavclubRequestUrl(url)) && isAutomaticRequestAllowed(url);
+}
 function pixhostShowHref(document, anchor) {
   const href = absoluteHttpUrl(document, anchor?.getAttribute('href'));
   return href && isPixhostShowUrl(href, document.baseURI) ? href : '';
@@ -38,7 +44,7 @@ function pixhostShowHref(document, anchor) {
 
 function directImageHref(document, anchor) {
   const href = absoluteHttpUrl(document, anchor?.getAttribute('href'));
-  if (!href || isPixhostShowUrl(href, document.baseURI)) return '';
+  if (!href || isUnresolvedRefer(document, anchor) || isPixhostShowUrl(href, document.baseURI)) return '';
   try {
     return IMAGE_EXTENSION_PATTERN.test(new URL(href).pathname) ? href : '';
   } catch {
@@ -82,13 +88,14 @@ function largestSrcsetUrl(document, value) {
   return candidates[0]?.url || '';
 }
 
+const LAZY_IMAGE_ATTRS = ['data-original', 'data-lazy-src', 'data-src', 'data-lazyload', 'data-actualsrc', 'data-original-src'];
 function previewThumbnailUrl(document, image) {
   const candidates = [
+    ...LAZY_IMAGE_ATTRS.map(key => image?.getAttribute(key)),
+    largestSrcsetUrl(document, image?.getAttribute('data-lazy-srcset')),
+    largestSrcsetUrl(document, image?.getAttribute('data-srcset')),
     image?.currentSrc,
     image?.getAttribute('src'),
-    image?.getAttribute('data-original'),
-    image?.getAttribute('data-lazy-src'),
-    image?.getAttribute('data-src'),
   ];
   for (const candidate of candidates) {
     const url = absoluteHttpUrl(document, candidate);
@@ -97,16 +104,28 @@ function previewThumbnailUrl(document, image) {
   return '';
 }
 
+// Promote an image URL that the article actually supplies, without resolving
+// or modifying the enclosing link. A placeholder src is not the lazy image.
+function activateExistingPreviewThumbnail(document, image) {
+  if (!image || image.dataset.x1080xPreviewLarge === '1') return;
+  const url = previewThumbnailUrl(document, image);
+  if (!canLoadPreviewUrl(url, true)) return;
+  image.loading = 'eager';
+  if (image.src === url) return;
+  // Only restore the explicit external source; leave anchor and lazy metadata
+  // intact so the original site can still handle its own image.
+  if (image.dataset.x1080xPreviewThumbnail === url) return;
+  image.dataset.x1080xPreviewThumbnail = url;
+  image.src = url;
+}
 function bestPreviewImageUrl(document, image) {
   const anchor = image.closest('a[href]');
-  if (pixhostShowHref(document, anchor)) return '';
+  if (pixhostShowHref(document, anchor) || isUnresolvedRefer(document, anchor)) return '';
 
   const rawCandidates = [
     directImageHref(document, anchor),
     image.getAttribute('data-orig-file'),
-    image.getAttribute('data-original'),
-    image.getAttribute('data-lazy-src'),
-    image.getAttribute('data-src'),
+    ...LAZY_IMAGE_ATTRS.map(key => image.getAttribute(key)),
     image.currentSrc,
     image.getAttribute('src'),
   ];
@@ -116,7 +135,7 @@ function bestPreviewImageUrl(document, image) {
     if (!direct) continue;
     const original = wordpressOriginalUrl(document, direct);
     if (original) return original;
-    if (candidate === rawCandidates[0] || candidate === image.getAttribute('data-orig-file')) {
+    if (candidate === rawCandidates[0] || candidate === image.getAttribute('data-orig-file') || LAZY_IMAGE_ATTRS.some(key => candidate === image.getAttribute(key))) {
       return direct;
     }
   }
@@ -228,39 +247,49 @@ function styleViewportBleed(element) {
   element.style.setProperty('overflow', 'visible', 'important');
 }
 
+const imageLoads = new WeakMap();
 function styleExpandedImage(image, fullUrl) {
-  if (!fullUrl || image.dataset.x1080xPreviewFailedUrl === fullUrl || image.dataset.x1080xPreviewState === 'loading') return false;
+  if (!fullUrl || !isAutomaticRequestAllowed(fullUrl)) return false;
   if (image.dataset.x1080xPreviewLarge === '1' && image.src === fullUrl) {
     makePreviewGestureFriendly(image);
     return false;
   }
 
-  // Layout markers are not proof that the network image loaded.
-  const original = new Map(['src', 'srcset', 'sizes', 'data-original', 'data-lazy-src', 'data-src', 'data-srcset', 'data-lazy-srcset'].map(key => [key, image.getAttribute(key)]));
-  image.dataset.x1080xPreviewState = 'loading';
-  const finish = (ok) => {
-    if (image.dataset.x1080xPreviewState !== 'loading') return;
+  // Restore the v1.10.58 display behavior. Events are diagnostics, not gates:
+  // a previous image's pending/error event must not block a new valid URL.
+  const previous = imageLoads.get(image);
+  if (previous?.url === fullUrl && image.src === fullUrl) return false;
+  previous?.detach();
+  const originalHref = image.closest('a[href]')?.getAttribute('href');
+  const detach = () => {
     image.removeEventListener('load', loaded);
     image.removeEventListener('error', failed);
-    image.dataset.x1080xPreviewState = ok ? 'loaded' : 'error';
-    if (!ok) {
-      image.dataset.x1080xPreviewFailedUrl = fullUrl;
-      for (const [key, value] of original) {
-        if (value === null) image.removeAttribute(key); else image.setAttribute(key, value);
-      }
-      image.title = '原图未加载，已保留原始图片；请检查网络或网站限制。';
-    }
   };
-  const loaded = () => finish(image.naturalWidth > 0 && image.naturalHeight > 0 && !isPixhostRemovedPlaceholder(fullUrl, image.naturalWidth, image.naturalHeight));
-  const failed = () => finish(false);
+  const loaded = () => {
+    if (imageLoads.get(image)?.url !== fullUrl || image.src !== fullUrl) return;
+    image.dataset.x1080xPreviewState = image.naturalWidth > 0 && image.naturalHeight > 0 ? 'loaded' : 'error';
+    detach();
+  };
+  const failed = () => {
+    if (imageLoads.get(image)?.url !== fullUrl || image.src !== fullUrl) return;
+    image.dataset.x1080xPreviewState = 'error';
+    // Do not replace an actual image URL with the old lazy placeholder. Keep
+    // the supplied link accessible; never automatically retry a denied URL.
+    image.title = 'Preview 图片未加载，请检查原始图片或图床链接。';
+    if (originalHref) image.closest('a[href]')?.setAttribute('href', originalHref);
+    console.warn('[x1080x-ex] Preview 图片加载失败', {host: new URL(fullUrl).hostname});
+    detach();
+  };
+  imageLoads.set(image, {url: fullUrl, detach});
+  image.dataset.x1080xPreviewState = 'loading';
   image.addEventListener('load', loaded);
   image.addEventListener('error', failed);
   [
     'srcset', 'sizes', 'width', 'height',
-    'data-original', 'data-lazy-src', 'data-src', 'data-srcset', 'data-lazy-srcset',
+    ...LAZY_IMAGE_ATTRS, 'data-srcset', 'data-lazy-srcset',
   ].forEach((attribute) => image.removeAttribute(attribute));
-  image.loading = 'lazy';
-  image.src = fullUrl;
+  image.loading = 'eager';
+  if (image.src !== fullUrl) image.src = fullUrl;
   image.decoding = 'async';
   image.dataset.x1080xPreviewLarge = '1';
   image.dataset.x1080xPreviewExpanded = '1';
@@ -307,7 +336,7 @@ function previewRange(document, locationObject) {
   return { content, marker, boundary: findBoundary(content, marker) };
 }
 
-export function expandHdblogPreviewImages(document, locationObject = document?.location) {
+export function expandHdblogPreviewImages(document, locationObject = document?.location, { externalOnly = false } = {}) {
   const range = previewRange(document, locationObject);
   if (!range) return 0;
   const { content, marker, boundary } = range;
@@ -319,7 +348,7 @@ export function expandHdblogPreviewImages(document, locationObject = document?.l
     .forEach((anchor) => {
       if (pixhostShowHref(document, anchor)) return;
       const fullUrl = directImageHref(document, anchor);
-      if (!fullUrl) return;
+      if (!fullUrl || !canLoadPreviewUrl(wordpressOriginalUrl(document, fullUrl) || fullUrl, externalOnly)) return;
       let image = anchor.querySelector('img');
       if (!image) {
         image = document.createElement('img');
@@ -335,7 +364,19 @@ export function expandHdblogPreviewImages(document, locationObject = document?.l
   [...content.querySelectorAll('img')]
     .filter((image) => inPreviewRange(marker, boundary, image) && !handled.has(image))
     .forEach((image) => {
-      if (styleExpandedImage(image, bestPreviewImageUrl(document, image))) expanded += 1;
+      const anchor = image.closest('a[href]');
+      if (isUnresolvedRefer(document, anchor)) {
+        // Keep the site-provided link intact. Only request a thumbnail URL
+        // already supplied by the page, never infer a protected destination.
+        activateExistingPreviewThumbnail(document, image);
+        return;
+      }
+      if (pixhostShowHref(document, anchor)) {
+        activateExistingPreviewThumbnail(document, image);
+        return;
+      }
+      const url = bestPreviewImageUrl(document, image);
+      if (canLoadPreviewUrl(url, externalOnly) && styleExpandedImage(image, url)) expanded += 1;
     });
 
   return expanded;
@@ -344,7 +385,8 @@ export function expandHdblogPreviewImages(document, locationObject = document?.l
 export async function expandHdblogPixhostPreviewImages(
   document,
   locationObject = document?.location,
-  gmRequest = globalThis.GM_xmlhttpRequest
+  gmRequest = globalThis.GM_xmlhttpRequest,
+  { externalOnly = false } = {}
 ) {
   const range = previewRange(document, locationObject);
   if (!range) return 0;
@@ -352,16 +394,25 @@ export async function expandHdblogPixhostPreviewImages(
   const anchors = [...content.querySelectorAll('a[href]')]
     .filter((anchor) => inPreviewRange(marker, boundary, anchor))
     .map((anchor) => ({ anchor, showUrl: pixhostShowHref(document, anchor) }))
-    .filter(({ showUrl }) => showUrl);
+    .filter(({ anchor, showUrl }) => !anchor.dataset.x1080xPreviewResolveState && canLoadPreviewUrl(showUrl, externalOnly));
 
   const { timeoutMs, retryCount } = getJavclubPreviewLoadingSettings();
   const results = await mapSequential(anchors, async ({ anchor, showUrl }) => {
+    if (anchor.dataset.x1080xPreviewResolveState || !isHdblogPreviewExpansionEnabled() || !canLoadPreviewUrl(showUrl, externalOnly)) return false;
+    anchor.dataset.x1080xPreviewResolveState = 'pending';
     let image = anchor.querySelector('img');
+    activateExistingPreviewThumbnail(document, image);
     const thumbnailUrl = previewThumbnailUrl(document, image);
     const fullUrl = await resolvePixhostShowUrl(
       document, showUrl, thumbnailUrl, gmRequest, timeoutMs, retryCount
     );
-    if (!fullUrl) return false;
+    if (!isHdblogPreviewExpansionEnabled() || !canLoadPreviewUrl(fullUrl, externalOnly)) {
+      anchor.dataset.x1080xPreviewResolveState = 'unavailable';
+      anchor.title = '图床原图地址未取得，保留原始图床链接。';
+      console.warn('[x1080x-ex] Preview 图床解析未成功', {host: new URL(showUrl).hostname});
+      return false;
+    }
+    anchor.dataset.x1080xPreviewResolveState = 'resolved';
     if (!image) {
       image = document.createElement('img');
       image.alt = normalizeText(anchor.textContent) || 'Preview';
@@ -373,8 +424,13 @@ export async function expandHdblogPixhostPreviewImages(
   return results.filter(Boolean).length;
 }
 
-export function installHdblogPreviewImages(document = globalThis.document, locationObject = globalThis.location) {
+export function hasHdblogPreviewCandidates(document, locationObject = document?.location) {
+  const range = previewRange(document, locationObject);
+  return !!range && [...range.content.querySelectorAll('img, a[href]')].some(node => inPreviewRange(range.marker, range.boundary, node));
+}
+
+export function installHdblogPreviewImages(document = globalThis.document, locationObject = globalThis.location, options = {}, gmRequest = globalThis.GM_xmlhttpRequest) {
   if (!document || !isHdblogHost(locationObject) || !isHdblogPreviewExpansionEnabled()) return;
-  expandHdblogPreviewImages(document, locationObject);
-  return expandHdblogPixhostPreviewImages(document, locationObject);
+  expandHdblogPreviewImages(document, locationObject, options);
+  return expandHdblogPixhostPreviewImages(document, locationObject, gmRequest, options);
 }

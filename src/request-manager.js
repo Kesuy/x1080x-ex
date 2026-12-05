@@ -11,6 +11,13 @@ function scope(url) {
     return host;
   } catch { return ''; }
 }
+export function isJavclubRequestUrl(url) {
+  return scope(url) === 'javclub';
+}
+export function isAutomaticRequestAllowed(url) {
+  try { assertAutomaticRequestAllowed(url); return true; }
+  catch (error) { if (error?.restricted) return false; throw error; }
+}
 function header(headers, name) {
   if (typeof headers?.get === 'function') return headers.get(name) || '';
   const line = String(headers || '').split(/\r?\n/).find(v => v.slice(0, v.indexOf(':')).trim().toLowerCase() === name);
@@ -53,10 +60,15 @@ export function checkAutomaticResponse(url, response) {
   const html = String(response?.responseText ?? response?.response ?? '').slice(0, 20000);
   const challenge = /\bchallenge\b/i.test(header(headers, 'cf-mitigated'))
     || /<title[^>]*>\s*(?:Just a moment|Attention Required|One more step)/i.test(html)
-    || /id=["'](?:challenge-form|cf-challenge-running)["']/i.test(html);
+    || /id=["'](?:challenge-form|cf-challenge-running)["']/i.test(html)
+    || (/sorry,? you have been blocked/i.test(html) && /(?:why have i been blocked|cloudflare ray id|you are unable to access)/i.test(html));
   if (status === 403 || status === 429 || challenge) {
     const error = restrictionError(status, challenge ? '检测到网站验证，自动请求已停止。' : `HTTP ${status}：自动请求已停止。`);
+    // Keep the original request stopped on denial; record the actual final
+    // response origin as well if the transport followed a redirect.
     stopAutomaticRequests(url, error, headers);
+    const finalUrl = response?.finalUrl || response?.responseURL || response?.url;
+    if (finalUrl && scope(finalUrl) !== scope(url)) stopAutomaticRequests(finalUrl, error, headers);
     throw error;
   }
 }

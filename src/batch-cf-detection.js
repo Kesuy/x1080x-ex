@@ -12,9 +12,11 @@ export function isCloudflareChallengePage(document) {
   )) return true;
 
   const title = String(document.title || '').trim();
+  const body = String(document.body?.textContent || '').slice(0, 8000);
+  if (/sorry,? you have been blocked/i.test(body)
+      && /(?:why have i been blocked|cloudflare ray id|you are unable to access)/i.test(body)) return true;
   const titleSignals = /just a moment|attention required|one more step|请稍候|請稍候|稍等片刻|安全验证|安全驗證/i.test(title);
   if (!titleSignals) return false;
-  const body = String(document.body?.textContent || '').slice(0, 4000);
   return /cloudflare|verify (?:you are|that you are) human|checking your browser|checking if the site connection is secure|正在检查|正在檢查|验证您是人类|驗證您是人類|人机验证|人機驗證|请确认您是真人|請確認您是真人/i.test(body)
     || Boolean(document.querySelector('iframe[src*="challenges.cloudflare.com"], .cf-turnstile'));
 }
