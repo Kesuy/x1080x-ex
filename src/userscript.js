@@ -1,4 +1,4 @@
-import { assertAutomaticRequestAllowed, checkAutomaticResponse, stopAutomaticRequests, restrictionError } from './request-manager.js';
+import { assertAutomaticRequestAllowed, checkAutomaticResponse, stopAutomaticRequests, restrictionError, isAutomaticRequestAllowed, isJavclubRequestUrl } from './request-manager.js';
 import { renderDownloadIcon } from './download-icon.js';
 import { installJavclubTopPagination } from './javclub-top-pagination.js';
 import { registerSettingsTool } from './settings-actions.js';
@@ -10,7 +10,7 @@ import {
   isAllowedHost,
   parseDomainList,
 } from './core.js';
-import { resolvePixhostShowUrl } from './pixhost.js';
+import { resolvePixhostShowUrl, isPixhostShowUrl } from './pixhost.js';
 import { pendingAgaghhhHdblogPreview } from './agaghhh-hdblog-preview.js';
 import { isX1080xPreviewEnabled } from './preview-visibility.js';
 import { isHdblogArticleUrl } from './hdblog-search.js';
@@ -923,6 +923,7 @@ function directImageHref(document, anchor) {
   try {
     const url = new URL(href, document.baseURI);
     if (!/^https?:$/.test(url.protocol)) return '';
+    if (isPixhostShowUrl(url.href, document.baseURI) || (isJavclubRequestUrl(url.href) && /^\/refer\//i.test(url.pathname))) return '';
     return /\.(?:jpe?g|png|webp|gif|avif)$/i.test(url.pathname) ? url.href : '';
   } catch {
     return '';
@@ -954,9 +955,14 @@ function hdblogPreviewImageUrl(document, image, forcedUrl = '') {
   return '';
 }
 
+function canDisplayLegacyPreview(fullUrl) {
+  return Boolean(fullUrl) && isAutomaticRequestAllowed(fullUrl)
+    && (document.visibilityState !== 'hidden' || !isJavclubRequestUrl(fullUrl));
+}
+
 function styleHdblogPreviewImage(image, fullUrl) {
-  if (!fullUrl) return false;
-  image.src = fullUrl;
+  if (!canDisplayLegacyPreview(fullUrl)) return false;
+  if (image.src !== fullUrl) image.src = fullUrl;
   [
     'srcset', 'sizes', 'width', 'height',
     'data-original', 'data-lazy-src', 'data-src', 'data-srcset', 'data-lazy-srcset',
@@ -1000,7 +1006,7 @@ function expandHdblogPreviewImages() {
   const anchors = [...content.querySelectorAll('a[href]')].filter(isInPreviewRange);
   anchors.forEach((anchor) => {
     const fullUrl = directImageHref(document, anchor);
-    if (!fullUrl) return;
+    if (!canDisplayLegacyPreview(fullUrl)) return;
     let image = anchor.querySelector('img');
     if (!image) {
       image = document.createElement('img');
@@ -2683,6 +2689,10 @@ if (isAllowedHost(location.hostname, getConfiguredDomains())) {
   watchBatchCloudflareChallenge(document, location.href);
   // A Cloudflare interstitial is not a successfully visited thread.
   if (!isCloudflareChallengePage(document)) {
+  // Restore the independently working v1.10.58 DOM-only Preview entry.
+  const expandHdblogPreview = typeof GM_getValue !== 'function'
+    || GM_getValue(HDBLOG_EXPAND_PREVIEW_IMAGES_KEY, true) !== false;
+  if (expandHdblogPreview) expandHdblogPreviewImages();
   if (isThreadPage()) {
     if (isAgaghhhHost(location) && isBatchOpenHistoryEnabled()
       && (!/^\/resources\/[a-z0-9]+\/?$/i.test(location.pathname)

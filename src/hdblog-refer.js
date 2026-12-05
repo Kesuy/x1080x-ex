@@ -237,6 +237,7 @@ export async function resolveHdblogPreviewReferLinks(
     if (!target) return false;
     anchor.dataset.x1080xHdblogReferUrl = referUrl;
     anchor.href = target;
+    if (isHdblogPreviewExpansionEnabled()) expandHdblogPreviewImages(document, locationObject, {externalOnly: true});
     return true;
   });
 

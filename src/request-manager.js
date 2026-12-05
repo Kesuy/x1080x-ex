@@ -64,7 +64,11 @@ export function checkAutomaticResponse(url, response) {
     || (/sorry,? you have been blocked/i.test(html) && /(?:why have i been blocked|cloudflare ray id|you are unable to access)/i.test(html));
   if (status === 403 || status === 429 || challenge) {
     const error = restrictionError(status, challenge ? '检测到网站验证，自动请求已停止。' : `HTTP ${status}：自动请求已停止。`);
+    // Keep the original request stopped on denial; record the actual final
+    // response origin as well if the transport followed a redirect.
     stopAutomaticRequests(url, error, headers);
+    const finalUrl = response?.finalUrl || response?.responseURL || response?.url;
+    if (finalUrl && scope(finalUrl) !== scope(url)) stopAutomaticRequests(finalUrl, error, headers);
     throw error;
   }
 }

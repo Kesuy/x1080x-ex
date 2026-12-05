@@ -58,3 +58,10 @@ test('recognizes explicit block HTML even if HTTP status is 200', () => {
   assert.throws(() => checkAutomaticResponse(url,{status:200,responseText:'<h1>Sorry, you have been blocked</h1><h2>Why have I been blocked?</h2>'}), e => e.restricted);
   assert.throws(() => assertAutomaticRequestAllowed(url), e => e.restricted);
 });
+
+test('denial after an HTTP redirect also stops the final origin', () => {
+  const initial='https://redirect-source.example/path', finalUrl='https://redirect-final.example/path';
+  assert.throws(()=>checkAutomaticResponse(initial,{status:403,finalUrl}),e=>e.restricted);
+  assert.throws(()=>assertAutomaticRequestAllowed(initial),e=>e.restricted);
+  assert.throws(()=>assertAutomaticRequestAllowed(finalUrl),e=>e.restricted);
+});

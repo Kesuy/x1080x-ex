@@ -75,7 +75,7 @@ test('hdblog 文章页将 Preview 缩略图和图片链接直接展开为大图'
     assert.equal(first.hasAttribute('srcset'), false);
     assert.equal(first.hasAttribute('width'), false);
     assert.equal(first.hasAttribute('height'), false);
-    assert.equal(first.loading, 'lazy');
+    assert.equal(first.loading, 'eager');
     assert.equal(first.dataset.x1080xPreviewExpanded, '1');
     assert.equal(first.draggable, false);
     assert.equal(first.closest('a')?.draggable, false);
@@ -195,16 +195,16 @@ test('JavClub 関連作品 YARPP 推荐区不属于 Preview，缩略图和链接
   }
 });
 
- test('failed expanded image restores original thumbnail and is not marked loaded', () => {
+ test('failed expanded image keeps its actual address and is not marked loaded', () => {
   const dom = new JSDOM('<main><article class="entry"><div class="entry-content"><p>Preview:</p><a href="https://example.test/full.jpg"><img src="https://example.test/thumb.jpg"></a></div></article></main>', {url:'https://javclub.me/123.html'});
   const image = dom.window.document.querySelector('img');
   expandHdblogPreviewImages(dom.window.document, dom.window.location);
   assert.equal(image.dataset.x1080xPreviewState, 'loading');
   image.dispatchEvent(new dom.window.Event('error'));
   assert.equal(image.dataset.x1080xPreviewState, 'error');
-  assert.equal(image.src, 'https://example.test/thumb.jpg');
+  assert.equal(image.src, 'https://example.test/full.jpg');
   expandHdblogPreviewImages(dom.window.document, dom.window.location);
-  assert.equal(image.src, 'https://example.test/thumb.jpg');
+  assert.equal(image.src, 'https://example.test/full.jpg');
   dom.window.close();
 });
 
@@ -230,6 +230,45 @@ test('后台标签页外站图片自动展开，站内图片切换前台后才�
     assert.equal(image.src, 'https://example.test/full.jpg');
     assert.equal(same.querySelector('img').src, 'https://javclub.me/local-full.jpg');
   } finally { restore(); dom.window.close(); }
+});
+
+test('old immediate display entry works without controller; pending image does not block a different actual URL', async () => {
+  const dom = new JSDOM('<article class="entry"><div class="entry-content"><p>Preview:</p><a href="https://cdn.example.test/first.jpg"><img src="https://cdn.example.test/thumb.jpg"></a></div></article>', {url:'https://javclub.me/864.html',pretendToBeVisual:true});
+  const restore = installDomGlobals(dom.window);
+  try {
+    await import(`../src/userscript.js?legacy-preview=${Date.now()}`);
+    const img = dom.window.document.querySelector('img');
+    assert.equal(img.src,'https://cdn.example.test/first.jpg');
+    assert.equal(img.loading,'eager');
+    assert.equal(img.style.getPropertyValue('width'),'100%');
+    expandHdblogPreviewImages(dom.window.document, dom.window.location);
+    assert.equal(img.dataset.x1080xPreviewState,'loading');
+    img.parentElement.href='https://cdn.example.test/second.jpg';
+    expandHdblogPreviewImages(dom.window.document, dom.window.location);
+    assert.equal(img.src,'https://cdn.example.test/second.jpg');
+  } finally {restore();dom.window.close();}
+});
+
+test('a stalled external image-host request does not block direct images or foreground refer request', async () => {
+  const dom = new JSDOM('<article class="entry"><div class="entry-content"><p>Preview:</p><a href="https://pixhost.to/show/999/slow.jpg"><img src="https://t1.pixhost.to/thumbs/999/slow.jpg"></a><a id="refer" href="/refer/independent-test"><img src="https://cdn.example.test/thumb.jpg"></a><a id="direct" href="https://javclub.me/direct.jpg"><img src="/small.jpg"></a></div></article>',{url:'https://javclub.me/865.html',pretendToBeVisual:true});
+  const restore = installDomGlobals(dom.window);
+  try {
+    let pending;
+    const requests = [];
+    globalThis.GM_xmlhttpRequest = request => {
+      requests.push(request.url);
+      if (request.url.includes('/show/')) pending = request;
+      else request.onload({status:200,finalUrl:'https://cdn.example.test/resolved.jpg',responseText:''});
+    };
+    const task = installJavclubPreviewController(dom.window.document,dom.window.location);
+    await new Promise(resolve => setTimeout(resolve,0));
+    assert.equal(dom.window.document.querySelector('#direct img').src,'https://javclub.me/direct.jpg');
+    assert.equal(dom.window.document.querySelector('#refer img').src,'https://cdn.example.test/resolved.jpg');
+    assert.ok(requests.includes('https://javclub.me/refer/independent-test'));
+    assert.equal(requests.filter(url=>url.includes('/show/')).length,1);
+    pending.onload({status:200,finalUrl:pending.url,responseText:'<img id="image" src="https://img1.pixhost.to/images/999/slow.jpg">'});
+    await task;
+  } finally {restore();dom.window.close();}
 });
 
 test('JavClub pause leaves local refer untouched while explicit external images still load', async () => {

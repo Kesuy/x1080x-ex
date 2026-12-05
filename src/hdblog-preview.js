@@ -1,5 +1,4 @@
 import { mapSequential, isJavclubRequestUrl, isAutomaticRequestAllowed } from './request-manager.js';
-import { isPixhostRemovedPlaceholder } from './preview-image-health.js';
 import { isPixhostShowUrl, resolvePixhostShowUrl } from './pixhost.js';
 import { isHdblogPreviewExpansionEnabled } from './hdblog-article.js';
 import { getJavclubPreviewLoadingSettings } from './javclub-preview-loading.js';
@@ -108,15 +107,16 @@ function previewThumbnailUrl(document, image) {
 // Promote an image URL that the article actually supplies, without resolving
 // or modifying the enclosing link. A placeholder src is not the lazy image.
 function activateExistingPreviewThumbnail(document, image) {
-  if (!image || image.dataset.x1080xPreviewState) return;
+  if (!image || image.dataset.x1080xPreviewLarge === '1') return;
   const url = previewThumbnailUrl(document, image);
   if (!canLoadPreviewUrl(url, true)) return;
   image.loading = 'eager';
   if (image.src === url) return;
   // Only restore the explicit external source; leave anchor and lazy metadata
   // intact so the original site can still handle its own image.
+  if (image.dataset.x1080xPreviewThumbnail === url) return;
+  image.dataset.x1080xPreviewThumbnail = url;
   image.src = url;
-  image.dataset.x1080xPreviewThumbnail = '1';
 }
 function bestPreviewImageUrl(document, image) {
   const anchor = image.closest('a[href]');
@@ -247,50 +247,49 @@ function styleViewportBleed(element) {
   element.style.setProperty('overflow', 'visible', 'important');
 }
 
+const imageLoads = new WeakMap();
 function styleExpandedImage(image, fullUrl) {
-  if (!fullUrl || !isAutomaticRequestAllowed(fullUrl) || image.dataset.x1080xPreviewFailedUrl === fullUrl || image.dataset.x1080xPreviewState === 'loading') return false;
+  if (!fullUrl || !isAutomaticRequestAllowed(fullUrl)) return false;
   if (image.dataset.x1080xPreviewLarge === '1' && image.src === fullUrl) {
     makePreviewGestureFriendly(image);
     return false;
   }
 
-  // Layout markers are not proof that the network image loaded.
-  const original = new Map(['src', 'srcset', 'sizes', 'width', 'height', 'loading', ...LAZY_IMAGE_ATTRS, 'data-srcset', 'data-lazy-srcset'].map(key => [key, image.getAttribute(key)]));
-  const originalAnchor = image.closest('a[href]');
-  const originalHref = originalAnchor?.getAttribute('href');
-  image.dataset.x1080xPreviewState = 'loading';
-  const finish = (ok) => {
-    if (image.dataset.x1080xPreviewState !== 'loading') return;
+  // Restore the v1.10.58 display behavior. Events are diagnostics, not gates:
+  // a previous image's pending/error event must not block a new valid URL.
+  const previous = imageLoads.get(image);
+  if (previous?.url === fullUrl && image.src === fullUrl) return false;
+  previous?.detach();
+  const originalHref = image.closest('a[href]')?.getAttribute('href');
+  const detach = () => {
     image.removeEventListener('load', loaded);
     image.removeEventListener('error', failed);
-    image.dataset.x1080xPreviewState = ok ? 'loaded' : 'error';
-    if (!ok) {
-      image.dataset.x1080xPreviewFailedUrl = fullUrl;
-      delete image.dataset.x1080xPreviewLarge;
-      delete image.dataset.x1080xPreviewExpanded;
-      if (originalAnchor && originalHref) originalAnchor.setAttribute('href', originalHref);
-      for (const [key, value] of original) {
-        if (value === null) image.removeAttribute(key); else image.setAttribute(key, value);
-      }
-      image.title = '原图未加载，已保留原始图片；请检查网络或网站限制。';
-      console.warn('[x1080x-ex] Preview 图片加载失败', {host: new URL(fullUrl).hostname, reason: 'image-error-or-placeholder'});
-    }
   };
   const loaded = () => {
-    if (image.currentSrc && image.currentSrc !== fullUrl) return;
-    finish(image.naturalWidth > 0 && image.naturalHeight > 0 && !isPixhostRemovedPlaceholder(fullUrl, image.naturalWidth, image.naturalHeight));
+    if (imageLoads.get(image)?.url !== fullUrl || image.src !== fullUrl) return;
+    image.dataset.x1080xPreviewState = image.naturalWidth > 0 && image.naturalHeight > 0 ? 'loaded' : 'error';
+    detach();
   };
-  const failed = () => finish(false);
+  const failed = () => {
+    if (imageLoads.get(image)?.url !== fullUrl || image.src !== fullUrl) return;
+    image.dataset.x1080xPreviewState = 'error';
+    // Do not replace an actual image URL with the old lazy placeholder. Keep
+    // the supplied link accessible; never automatically retry a denied URL.
+    image.title = 'Preview 图片未加载，请检查原始图片或图床链接。';
+    if (originalHref) image.closest('a[href]')?.setAttribute('href', originalHref);
+    console.warn('[x1080x-ex] Preview 图片加载失败', {host: new URL(fullUrl).hostname});
+    detach();
+  };
+  imageLoads.set(image, {url: fullUrl, detach});
+  image.dataset.x1080xPreviewState = 'loading';
   image.addEventListener('load', loaded);
   image.addEventListener('error', failed);
   [
     'srcset', 'sizes', 'width', 'height',
     ...LAZY_IMAGE_ATTRS, 'data-srcset', 'data-lazy-srcset',
   ].forEach((attribute) => image.removeAttribute(attribute));
-  // Known external image URLs do not require a JavClub request. Eager loading
-  // also avoids unloaded zero-height lazy images in background tabs.
-  image.loading = isJavclubRequestUrl(fullUrl) ? 'lazy' : 'eager';
-  image.src = fullUrl;
+  image.loading = 'eager';
+  if (image.src !== fullUrl) image.src = fullUrl;
   image.decoding = 'async';
   image.dataset.x1080xPreviewLarge = '1';
   image.dataset.x1080xPreviewExpanded = '1';
@@ -399,7 +398,8 @@ export async function expandHdblogPixhostPreviewImages(
 
   const { timeoutMs, retryCount } = getJavclubPreviewLoadingSettings();
   const results = await mapSequential(anchors, async ({ anchor, showUrl }) => {
-    if (!isHdblogPreviewExpansionEnabled() || !canLoadPreviewUrl(showUrl, externalOnly)) return false;
+    if (anchor.dataset.x1080xPreviewResolveState || !isHdblogPreviewExpansionEnabled() || !canLoadPreviewUrl(showUrl, externalOnly)) return false;
+    anchor.dataset.x1080xPreviewResolveState = 'pending';
     let image = anchor.querySelector('img');
     activateExistingPreviewThumbnail(document, image);
     const thumbnailUrl = previewThumbnailUrl(document, image);
