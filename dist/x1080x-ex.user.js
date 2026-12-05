@@ -1,7 +1,7 @@
 // ==UserScript==
 // @name         【x1080x 增强】下载附件和主楼图片
 // @namespace    https://github.com/Kesuy/x1080x-ex
-// @version      1.10.59
+// @version      1.10.63
 // @description  一键下载主楼资源，增强 JavClub 预览与搜索，支持 98堂附件定位与下载、可配置短语快捷回复及可拖动浮动按钮
 // @author       Kesuy
 // @homepageURL  https://github.com/Kesuy/x1080x-ex
@@ -25,75 +25,6 @@
 // @noframes
 // ==/UserScript==
 (() => {
-  // src/request-manager.js
-  var KEY = "x1080x-ex:automatic-request-stop:";
-  var DEFAULT_PAUSE = 15 * 60 * 1e3;
-  var stopped = /* @__PURE__ */ new Map();
-  function scope(url) {
-    try {
-      const host = new URL(url).hostname.toLowerCase();
-      if (/(^|\.)(javclub\.me|hdblog\.me)$/.test(host)) return "javclub";
-      if (/(^|\.)(pixhost\.(to|cc|org)|pixho\.st)$/.test(host)) return "pixhost";
-      return host;
-    } catch {
-      return "";
-    }
-  }
-  function header(headers, name) {
-    if (typeof headers?.get === "function") return headers.get(name) || "";
-    const line = String(headers || "").split(/\r?\n/).find((v) => v.slice(0, v.indexOf(":")).trim().toLowerCase() === name);
-    return line ? line.slice(line.indexOf(":") + 1).trim() : "";
-  }
-  function restrictionError(status, message = "\u670D\u52A1\u5668\u9650\u5236\u81EA\u52A8\u8BF7\u6C42\uFF0C\u8BF7\u624B\u52A8\u68C0\u67E5\u7F51\u7AD9\u3002") {
-    return Object.assign(new Error(message), { status: Number(status || 0), restricted: true });
-  }
-  function stopAutomaticRequests(url, error, headers = "", now = Date.now()) {
-    const key = scope(url);
-    if (!key) return;
-    const retry = header(headers, "retry-after");
-    const until = /^\d+$/.test(retry) ? now + Number(retry) * 1e3 : Date.parse(retry);
-    const record = { status: error.status, until: Math.max(now + DEFAULT_PAUSE, Number.isFinite(until) ? until : 0) };
-    stopped.set(key, record);
-    try {
-      if (typeof GM_getValue === "function") {
-        const previous = GM_getValue(KEY + key, null);
-        if (Number(previous?.until) > record.until) record.until = previous.until;
-      }
-      if (typeof GM_setValue === "function") GM_setValue(KEY + key, record);
-    } catch {
-    }
-  }
-  function assertAutomaticRequestAllowed(url, now = Date.now()) {
-    const key = scope(url);
-    if (!key) return;
-    let record = stopped.get(key);
-    try {
-      const shared = typeof GM_getValue === "function" ? GM_getValue(KEY + key, null) : null;
-      if (Number(shared?.until) > now) record = shared;
-    } catch {
-    }
-    if (record) {
-      stopped.set(key, record);
-      throw restrictionError(record.status);
-    }
-  }
-  function checkAutomaticResponse(url, response) {
-    const status = Number(response?.status || 0);
-    const headers = response?.headers || response?.responseHeaders;
-    const html = String(response?.responseText ?? response?.response ?? "").slice(0, 2e4);
-    const challenge = /\bchallenge\b/i.test(header(headers, "cf-mitigated")) || /<title[^>]*>\s*(?:Just a moment|Attention Required|One more step)/i.test(html) || /id=["'](?:challenge-form|cf-challenge-running)["']/i.test(html);
-    if (status === 403 || status === 429 || challenge) {
-      const error = restrictionError(status, challenge ? "\u68C0\u6D4B\u5230\u7F51\u7AD9\u9A8C\u8BC1\uFF0C\u81EA\u52A8\u8BF7\u6C42\u5DF2\u505C\u6B62\u3002" : `HTTP ${status}\uFF1A\u81EA\u52A8\u8BF7\u6C42\u5DF2\u505C\u6B62\u3002`);
-      stopAutomaticRequests(url, error, headers);
-      throw error;
-    }
-  }
-  async function mapSequential(items, operation) {
-    const results = [];
-    for (const item of items) results.push(await operation(item));
-    return results;
-  }
-
   // src/download-icon.js
   var DOWNLOAD_ICON_PATH = "M12 3v12m0 0-4-4m4 4 4-4M5 16v5h14v-5";
   function renderDownloadIcon(button) {
@@ -926,8 +857,7 @@
       } catch (error) {
         const status = Number(error?.status || 0);
         const retryable = error?.retryable === true || status >= 500;
-        if (error?.restricted || status === 403 || status === 429 || !retryable || attempt >= maxRetries) throw error;
-        await new Promise((resolve) => setTimeout(resolve, Math.min(1e3 * 2 ** attempt, 1e4)));
+        if (!retryable || attempt >= maxRetries) throw error;
       }
     }
   }
@@ -1030,12 +960,6 @@
         reject(new Error("\u5F53\u524D userscript \u7BA1\u7406\u5668\u4E0D\u652F\u6301 GM_xmlhttpRequest"));
         return;
       }
-      try {
-        assertAutomaticRequestAllowed(showUrl);
-      } catch (error) {
-        reject(error);
-        return;
-      }
       gmRequest2({
         method: "GET",
         url: showUrl,
@@ -1046,12 +970,6 @@
           ...referer ? { Referer: referer } : {}
         },
         onload(response) {
-          try {
-            checkAutomaticResponse(showUrl, response);
-          } catch (error) {
-            reject(error);
-            return;
-          }
           if (response.status < 200 || response.status >= 300) {
             const error = new Error(`\u56FE\u5E8A\u9875\u9762\u8BF7\u6C42\u5931\u8D25\uFF08HTTP ${response.status || 0}\uFF09`);
             error.status = response.status || 0;
@@ -1082,7 +1000,7 @@
       if (isPixhostUnavailablePage(document2, html)) return "";
       return parsePixhostImagePage(document2, html, finalUrl || absoluteShowUrl) || fallback;
     }).catch((error) => {
-      if (error?.restricted || error?.status === 404 || error?.status === 410) return "";
+      if (error?.status === 404 || error?.status === 410) return "";
       resolutionCache.delete(absoluteShowUrl);
       return fallback;
     });
@@ -1311,62 +1229,6 @@
       return;
     }
     applyHdblogBrowseEnhancement(window);
-  }
-
-  // src/preview-image-health.js
-  var PIXHOST_IMAGE_HOST = /^(?:img\d+|t\d+)\.(?:pixhost\.(?:to|cc|org)|pixho\.st)$/i;
-  var IMAGE_CHECK_TIMEOUT = 8e3;
-  function isPixhostAssetUrl2(value) {
-    try {
-      const url = new URL(value);
-      return /^https?:$/.test(url.protocol) && PIXHOST_IMAGE_HOST.test(url.hostname) && /^\/(?:images|thumbs)\//i.test(url.pathname);
-    } catch {
-      return false;
-    }
-  }
-  function isPixhostRemovedPlaceholder(value, width, height) {
-    if (!isPixhostAssetUrl2(value)) return false;
-    return width >= 240 && width <= 285 && height >= 110 && height <= 155 && width / height >= 1.7 && width / height <= 2.35;
-  }
-  function checkPixhostPreviewImage(value, document2, timeout = IMAGE_CHECK_TIMEOUT) {
-    if (!isPixhostAssetUrl2(value)) return Promise.resolve(true);
-    const ImageConstructor = document2?.defaultView?.Image;
-    if (typeof ImageConstructor !== "function") return Promise.resolve(true);
-    return new Promise((resolve) => {
-      const image = new ImageConstructor();
-      let settled = false;
-      let timer;
-      const finish = (valid) => {
-        if (settled) return;
-        settled = true;
-        clearTimeout(timer);
-        image.onload = null;
-        image.onerror = null;
-        resolve(valid);
-      };
-      image.onload = () => finish(
-        image.naturalWidth > 0 && image.naturalHeight > 0 && !isPixhostRemovedPlaceholder(value, image.naturalWidth, image.naturalHeight)
-      );
-      image.onerror = () => finish(false);
-      timer = setTimeout(() => finish(false), timeout);
-      image.src = value;
-      if (image.complete && image.naturalWidth > 0 && image.naturalHeight > 0) {
-        image.onload();
-      }
-    });
-  }
-  async function filterPixhostUnavailableImageUrls(result, document2, timeout = IMAGE_CHECK_TIMEOUT) {
-    if (!result?.imageUrls?.length) return result;
-    const valid = await Promise.all(result.imageUrls.map(
-      (url) => checkPixhostPreviewImage(url, document2, timeout)
-    ));
-    if (valid.every(Boolean)) return result;
-    const imageUrls = result.imageUrls.filter((_url, index) => valid[index]);
-    console.warn("[x1080x-ex] Pixhost unavailable Preview skipped", {
-      code: result.code,
-      skipped: result.imageUrls.length - imageUrls.length
-    });
-    return { ...result, imageUrls };
   }
 
   // src/blob-download.js
@@ -2360,9 +2222,11 @@
   async function hasUsableHdblogPreview(document2, request) {
     const range = hdblogPreviewRange(document2);
     if (!range) return false;
-    const expanded = [...range.content.querySelectorAll("img[data-x1080x-preview-state]")].filter((image) => inHdblogPreviewRange(range, image));
-    if (expanded.some((image) => image.dataset.x1080xPreviewState === "loaded" && image.naturalWidth > 0)) return true;
-    if (expanded.length) return null;
+    if ([...range.content.querySelectorAll(
+      'img[data-x1080x-preview-large="1"], img[data-x1080x-preview-expanded="1"]'
+    )].some((image) => inHdblogPreviewRange(range, image))) {
+      return true;
+    }
     const anchors = [...range.content.querySelectorAll("a[href]")].filter((anchor) => inHdblogPreviewRange(range, anchor));
     for (const anchor of anchors) {
       const href = absoluteHttpUrl(anchor.getAttribute("href"), document2.baseURI);
@@ -2443,7 +2307,7 @@
       return null;
     }
     try {
-      if (await hasUsableHdblogPreview(document2, request) !== false) return null;
+      if (await hasUsableHdblogPreview(document2, request)) return null;
       return renderHdblogJavfreePreview(
         document2,
         await fetchJavfreePreviewForCode(code, request, document2)
@@ -3224,16 +3088,16 @@ body.${ARTICLE_BODY_CLASS} #genesis-content.content {
     let actions = document2.getElementById("x1080x-ex-hdblog-actions");
     if (actions) return actions;
     const title = articleTitleElement(document2);
-    const header2 = title?.closest(".entry-header, header") || title?.parentElement;
-    if (!header2) return null;
-    const meta = header2.querySelector(".entry-meta");
+    const header = title?.closest(".entry-header, header") || title?.parentElement;
+    if (!header) return null;
+    const meta = header.querySelector(".entry-meta");
     const row = document2.createElement("div");
     row.style.cssText = "display:flex;align-items:center;flex-wrap:wrap;gap:8px;width:100%";
     if (meta) {
       meta.before(row);
       meta.style.margin = "0";
       row.append(meta);
-    } else header2.append(row);
+    } else header.append(row);
     actions = document2.createElement("span");
     actions.id = "x1080x-ex-hdblog-actions";
     actions.style.cssText = "display:inline-flex;align-items:center;gap:8px;margin-left:auto;flex-wrap:wrap;justify-content:flex-end";
@@ -4095,31 +3959,12 @@ body.${ARTICLE_BODY_CLASS} #genesis-content.content {
     element.style.setProperty("overflow", "visible", "important");
   }
   function styleExpandedImage(image, fullUrl) {
-    if (!fullUrl || image.dataset.x1080xPreviewFailedUrl === fullUrl || image.dataset.x1080xPreviewState === "loading") return false;
+    if (!fullUrl) return false;
     if (image.dataset.x1080xPreviewLarge === "1" && image.src === fullUrl) {
       makePreviewGestureFriendly(image);
       return false;
     }
-    const original = new Map(["src", "srcset", "sizes", "data-original", "data-lazy-src", "data-src", "data-srcset", "data-lazy-srcset"].map((key) => [key, image.getAttribute(key)]));
-    image.dataset.x1080xPreviewState = "loading";
-    const finish = (ok) => {
-      if (image.dataset.x1080xPreviewState !== "loading") return;
-      image.removeEventListener("load", loaded);
-      image.removeEventListener("error", failed);
-      image.dataset.x1080xPreviewState = ok ? "loaded" : "error";
-      if (!ok) {
-        image.dataset.x1080xPreviewFailedUrl = fullUrl;
-        for (const [key, value] of original) {
-          if (value === null) image.removeAttribute(key);
-          else image.setAttribute(key, value);
-        }
-        image.title = "\u539F\u56FE\u672A\u52A0\u8F7D\uFF0C\u5DF2\u4FDD\u7559\u539F\u59CB\u56FE\u7247\uFF1B\u8BF7\u68C0\u67E5\u7F51\u7EDC\u6216\u7F51\u7AD9\u9650\u5236\u3002";
-      }
-    };
-    const loaded = () => finish(image.naturalWidth > 0 && image.naturalHeight > 0 && !isPixhostRemovedPlaceholder(fullUrl, image.naturalWidth, image.naturalHeight));
-    const failed = () => finish(false);
-    image.addEventListener("load", loaded);
-    image.addEventListener("error", failed);
+    image.src = fullUrl;
     [
       "srcset",
       "sizes",
@@ -4131,8 +3976,7 @@ body.${ARTICLE_BODY_CLASS} #genesis-content.content {
       "data-srcset",
       "data-lazy-srcset"
     ].forEach((attribute) => image.removeAttribute(attribute));
-    image.loading = "lazy";
-    image.src = fullUrl;
+    image.loading = "eager";
     image.decoding = "async";
     image.dataset.x1080xPreviewLarge = "1";
     image.dataset.x1080xPreviewExpanded = "1";
@@ -4162,7 +4006,6 @@ body.${ARTICLE_BODY_CLASS} #genesis-content.content {
       image.style.setProperty("margin", "14px 0", "important");
     }
     makePreviewGestureFriendly(image);
-    if (image.complete && image.naturalWidth > 0) loaded();
     return true;
   }
   function previewRange2(document2, locationObject) {
@@ -4205,7 +4048,7 @@ body.${ARTICLE_BODY_CLASS} #genesis-content.content {
     const { content, marker, boundary } = range;
     const anchors = [...content.querySelectorAll("a[href]")].filter((anchor) => inPreviewRange2(marker, boundary, anchor)).map((anchor) => ({ anchor, showUrl: pixhostShowHref(document2, anchor) })).filter(({ showUrl }) => showUrl);
     const { timeoutMs, retryCount } = getJavclubPreviewLoadingSettings();
-    const results = await mapSequential(anchors, async ({ anchor, showUrl }) => {
+    const results = await Promise.all(anchors.map(async ({ anchor, showUrl }) => {
       let image = anchor.querySelector("img");
       const thumbnailUrl2 = previewThumbnailUrl(document2, image);
       const fullUrl = await resolvePixhostShowUrl(
@@ -4223,13 +4066,21 @@ body.${ARTICLE_BODY_CLASS} #genesis-content.content {
         anchor.replaceChildren(image);
       }
       return styleExpandedImage(image, fullUrl);
-    });
+    }));
     return results.filter(Boolean).length;
   }
   function installHdblogPreviewImages(document2 = globalThis.document, locationObject = globalThis.location) {
     if (!document2 || !isHdblogHost4(locationObject) || !isHdblogPreviewExpansionEnabled()) return;
-    expandHdblogPreviewImages(document2, locationObject);
-    return expandHdblogPixhostPreviewImages(document2, locationObject);
+    const run = () => {
+      if (!isHdblogPreviewExpansionEnabled()) return;
+      expandHdblogPreviewImages(document2, locationObject);
+      void expandHdblogPixhostPreviewImages(document2, locationObject);
+    };
+    run();
+    const view = document2.defaultView;
+    if (!view) return;
+    view.setTimeout(run, 400);
+    view.setTimeout(run, 1400);
   }
 
   // src/hdblog-refer.js
@@ -4311,12 +4162,6 @@ body.${ARTICLE_BODY_CLASS} #genesis-content.content {
         reject(new Error("\u5F53\u524D userscript \u7BA1\u7406\u5668\u4E0D\u652F\u6301 GM_xmlhttpRequest"));
         return;
       }
-      try {
-        assertAutomaticRequestAllowed(referUrl);
-      } catch (error) {
-        reject(error);
-        return;
-      }
       gmRequest2({
         method: "GET",
         url: referUrl,
@@ -4327,12 +4172,6 @@ body.${ARTICLE_BODY_CLASS} #genesis-content.content {
           ...referer ? { Referer: referer } : {}
         },
         onload(response) {
-          try {
-            checkAutomaticResponse(referUrl, response);
-          } catch (error) {
-            reject(error);
-            return;
-          }
           if (response.status >= 400 || response.status === 0) {
             reject(Object.assign(
               new Error(`JavClub refer \u8BF7\u6C42\u5931\u8D25\uFF08HTTP ${response.status || 0}\uFF09`),
@@ -4367,8 +4206,7 @@ body.${ARTICLE_BODY_CLASS} #genesis-content.content {
         timeoutMs
       ),
       retryCount
-    ).catch((error) => {
-      if (error?.restricted || error?.status === 404 || error?.status === 410) return "";
+    ).catch(() => {
       resolutionCache2.delete(absoluteReferUrl);
       return "";
     });
@@ -4426,20 +4264,15 @@ body.${ARTICLE_BODY_CLASS} #genesis-content.content {
     })).filter(({ referUrl }) => isHdblogReferUrl(referUrl, document2.baseURI));
     if (!anchors.length) return 0;
     const { timeoutMs, retryCount } = getJavclubPreviewLoadingSettings();
-    const results = await mapSequential(anchors, async ({ anchor, referUrl }) => {
+    const results = await Promise.all(anchors.map(async ({ anchor, referUrl }) => {
       const target = await resolveHdblogReferUrl(document2, referUrl, gmRequest2, timeoutMs, retryCount);
       if (!target) return false;
       anchor.dataset.x1080xHdblogReferUrl = referUrl;
       anchor.href = target;
       return true;
-    });
+    }));
     const resolved = results.filter(Boolean).length;
     if (resolved) {
-      try {
-        assertAutomaticRequestAllowed(locationObject.href);
-      } catch {
-        return resolved;
-      }
       expandHdblogPreviewImages(document2, locationObject);
       await expandHdblogPixhostPreviewImages(document2, locationObject, gmRequest2);
     }
@@ -4447,7 +4280,71 @@ body.${ARTICLE_BODY_CLASS} #genesis-content.content {
   }
   function installHdblogReferResolver(document2 = globalThis.document, locationObject = globalThis.location, gmRequest2 = globalThis.GM_xmlhttpRequest) {
     if (!document2 || !isHdblogHostname(locationObject?.hostname) || !isHdblogPreviewExpansionEnabled()) return;
-    return resolveHdblogPreviewReferLinks(document2, locationObject, gmRequest2);
+    const run = () => {
+      if (!isHdblogPreviewExpansionEnabled()) return;
+      void resolveHdblogPreviewReferLinks(document2, locationObject, gmRequest2);
+    };
+    run();
+    const view = document2.defaultView;
+    if (!view) return;
+    view.setTimeout(run, 500);
+    view.setTimeout(run, 1500);
+  }
+
+  // src/preview-image-health.js
+  var PIXHOST_IMAGE_HOST = /^(?:img\d+|t\d+)\.(?:pixhost\.(?:to|cc|org)|pixho\.st)$/i;
+  var IMAGE_CHECK_TIMEOUT = 8e3;
+  function isPixhostAssetUrl2(value) {
+    try {
+      const url = new URL(value);
+      return /^https?:$/.test(url.protocol) && PIXHOST_IMAGE_HOST.test(url.hostname) && /^\/(?:images|thumbs)\//i.test(url.pathname);
+    } catch {
+      return false;
+    }
+  }
+  function isPixhostRemovedPlaceholder(value, width, height) {
+    if (!isPixhostAssetUrl2(value)) return false;
+    return width >= 240 && width <= 285 && height >= 110 && height <= 155 && width / height >= 1.7 && width / height <= 2.35;
+  }
+  function checkPixhostPreviewImage(value, document2, timeout = IMAGE_CHECK_TIMEOUT) {
+    if (!isPixhostAssetUrl2(value)) return Promise.resolve(true);
+    const ImageConstructor = document2?.defaultView?.Image;
+    if (typeof ImageConstructor !== "function") return Promise.resolve(true);
+    return new Promise((resolve) => {
+      const image = new ImageConstructor();
+      let settled = false;
+      let timer;
+      const finish = (valid) => {
+        if (settled) return;
+        settled = true;
+        clearTimeout(timer);
+        image.onload = null;
+        image.onerror = null;
+        resolve(valid);
+      };
+      image.onload = () => finish(
+        image.naturalWidth > 0 && image.naturalHeight > 0 && !isPixhostRemovedPlaceholder(value, image.naturalWidth, image.naturalHeight)
+      );
+      image.onerror = () => finish(false);
+      timer = setTimeout(() => finish(false), timeout);
+      image.src = value;
+      if (image.complete && image.naturalWidth > 0 && image.naturalHeight > 0) {
+        image.onload();
+      }
+    });
+  }
+  async function filterPixhostUnavailableImageUrls(result, document2, timeout = IMAGE_CHECK_TIMEOUT) {
+    if (!result?.imageUrls?.length) return result;
+    const valid = await Promise.all(result.imageUrls.map(
+      (url) => checkPixhostPreviewImage(url, document2, timeout)
+    ));
+    if (valid.every(Boolean)) return result;
+    const imageUrls = result.imageUrls.filter((_url, index) => valid[index]);
+    console.warn("[x1080x-ex] Pixhost unavailable Preview skipped", {
+      code: result.code,
+      skipped: result.imageUrls.length - imageUrls.length
+    });
+    return { ...result, imageUrls };
   }
 
   // src/agaghhh-preview-official.js
@@ -4797,12 +4694,6 @@ body.${ARTICLE_BODY_CLASS} #genesis-content.content {
         reject(new Error("\u5F53\u524D userscript \u7BA1\u7406\u5668\u4E0D\u652F\u6301 GM_xmlhttpRequest"));
         return;
       }
-      try {
-        assertAutomaticRequestAllowed(url);
-      } catch (error) {
-        reject(error);
-        return;
-      }
       gmRequest2({
         method: "GET",
         url,
@@ -4813,14 +4704,8 @@ body.${ARTICLE_BODY_CLASS} #genesis-content.content {
           ...referer ? { Referer: referer } : {}
         },
         onload(response) {
-          try {
-            checkAutomaticResponse(url, response);
-          } catch (error) {
-            reject(error);
-            return;
-          }
           if (response.status >= 400 || response.status === 0) {
-            reject(Object.assign(new Error(`\u8BF7\u6C42\u5931\u8D25\uFF08HTTP ${response.status || 0}\uFF09`), { status: response.status || 0, retryable: !response.status || response.status >= 500 }));
+            reject(new Error(`\u8BF7\u6C42\u5931\u8D25\uFF08HTTP ${response.status || 0}\uFF09`));
             return;
           }
           resolve({
@@ -4829,8 +4714,8 @@ body.${ARTICLE_BODY_CLASS} #genesis-content.content {
             responseHeaders: response.responseHeaders || ""
           });
         },
-        onerror: () => reject(Object.assign(new Error("\u7F51\u7EDC\u8BF7\u6C42\u5931\u8D25"), { retryable: true })),
-        ontimeout: () => reject(Object.assign(new Error("\u7F51\u7EDC\u8BF7\u6C42\u8D85\u65F6"), { retryable: true }))
+        onerror: () => reject(new Error("\u7F51\u7EDC\u8BF7\u6C42\u5931\u8D25")),
+        ontimeout: () => reject(new Error("\u7F51\u7EDC\u8BF7\u6C42\u8D85\u65F6"))
       });
     });
   }
@@ -4915,8 +4800,7 @@ body.${ARTICLE_BODY_CLASS} #genesis-content.content {
       if (location2 && !isHdblogReferUrl(location2, referUrl)) return location2;
       const htmlTarget = redirectFromHtml(response.html, referUrl, document2);
       return htmlTarget && !isHdblogReferUrl(htmlTarget, referUrl) ? htmlTarget : "";
-    } catch (error) {
-      if (error?.restricted) throw error;
+    } catch {
       return "";
     }
   }
@@ -5188,8 +5072,7 @@ body.${ARTICLE_BODY_CLASS} #genesis-content.content {
           if (imageUrls.length) break;
           shouldRetry = true;
         } catch (error) {
-          if (error?.restricted) throw error;
-          shouldRetry = error?.retryable === true || error?.status >= 500;
+          shouldRetry = true;
           console.warn("[x1080x-ex] matched JavClub article Preview loading failed", {
             code: normalizedCode,
             articleUrl,
@@ -5312,10 +5195,6 @@ body.${ARTICLE_BODY_CLASS} #genesis-content.content {
       try {
         result = await fetchHdblogPreviewWithRetries(code, gmRequest2, document2);
       } catch (error) {
-        if (error?.restricted) {
-          previewLookups.set(document2, { key, result: null, promise: null });
-          return null;
-        }
         console.warn("[x1080x-ex] JavClub Preview search/loading failed", {
           code,
           error: error?.message || String(error)
@@ -5448,8 +5327,8 @@ body.${ARTICLE_BODY_CLASS} #genesis-content.content {
       return "";
     }
   }
-  function rememberedBatchProgressUrl(map, scope2, currentUrl, getScope) {
-    if (!map || typeof map !== "object" || !scope2 || typeof getScope !== "function") return "";
+  function rememberedBatchProgressUrl(map, scope, currentUrl, getScope) {
+    if (!map || typeof map !== "object" || !scope || typeof getScope !== "function") return "";
     let current;
     try {
       current = new URL(currentUrl);
@@ -5457,9 +5336,9 @@ body.${ARTICLE_BODY_CLASS} #genesis-content.content {
       return "";
     }
     const isJavclub = /^(?:javclub\.me|hdblog\.me)$/i.test(current.hostname);
-    const keys = [scope2];
+    const keys = [scope];
     try {
-      const unnormalized = new URL(scope2);
+      const unnormalized = new URL(scope);
       if (/^\/(?:category|tag)\/[a-z0-9-]+(?:\/[a-z0-9-]+)*\/$/i.test(unnormalized.pathname)) {
         unnormalized.pathname = unnormalized.pathname.replace(/\/$/, "");
         keys.push(unnormalized.href);
@@ -5482,7 +5361,7 @@ body.${ARTICLE_BODY_CLASS} #genesis-content.content {
           target.protocol = current.protocol;
           target.port = current.port;
         }
-        if (getScope(target.href) === scope2) return target.href;
+        if (getScope(target.href) === scope) return target.href;
       } catch {
       }
     }
@@ -5554,8 +5433,8 @@ body.${ARTICLE_BODY_CLASS} #genesis-content.content {
   }) {
     const history = new Set(historyIds);
     if (!history.size) return { status: "no-history", checked: 0 };
-    const scope2 = getScope(startUrl);
-    if (!scope2) return { status: "invalid-scope", checked: 0 };
+    const scope = getScope(startUrl);
+    if (!scope) return { status: "invalid-scope", checked: 0 };
     let pageUrl = startUrl;
     let previous = null;
     let checked = 0;
@@ -5568,7 +5447,7 @@ body.${ARTICLE_BODY_CLASS} #genesis-content.content {
     while (pageUrl && checked < maxPages) {
       if (cancelled()) return { status: "cancelled", checked };
       const normalized = new URL(pageUrl, startUrl).href;
-      if (seen.has(normalized) || getScope(normalized) !== scope2) break;
+      if (seen.has(normalized) || getScope(normalized) !== scope) break;
       seen.add(normalized);
       let page;
       if (normalized === currentUrl) {
@@ -5578,6 +5457,7 @@ body.${ARTICLE_BODY_CLASS} #genesis-content.content {
         try {
           html = await loadPage(normalized);
         } catch (error) {
+          if (error?.restricted) throw error;
           if (arrivedViaInferredLink && checked > 0) {
             if (candidate) {
               return { ...candidate, inspected: checked, approximate: true };
@@ -5648,7 +5528,7 @@ body.${ARTICLE_BODY_CLASS} #genesis-content.content {
       let next = nextBatchListPageUrl(page, normalized);
       const inferred = !next;
       if (!next) next = inferModernBoardNextUrl(page, normalized) || inferWordPressArchiveNextUrl(page, normalized);
-      if (!next || next === normalized || getScope(next) !== scope2 || seen.has(next)) {
+      if (!next || next === normalized || getScope(next) !== scope || seen.has(next)) {
         return candidate ? { ...candidate, inspected: checked, approximate: true } : { status: "end", checked, visitedFound };
       }
       pageUrl = next;
@@ -5678,10 +5558,10 @@ body.${ARTICLE_BODY_CLASS} #genesis-content.content {
     } catch {
       return null;
     }
-    const scope2 = normalizedBoardScope(currentUrl);
-    if (!scope2 || !state || state.version !== 1 || state.scope !== scope2) return null;
+    const scope = normalizedBoardScope(currentUrl);
+    if (!scope || !state || state.version !== 1 || state.scope !== scope) return null;
     if (!Number.isFinite(state.startedAt) || now < state.startedAt || now - state.startedAt > MODERN_BOARD_RESUME_MAX_AGE_MS) return null;
-    if (!Array.isArray(state.visitedUrls) || state.visitedUrls.length < 1 || state.visitedUrls.length > MODERN_BOARD_RESUME_MAX_HOPS || state.visitedUrls.some((url) => normalizedBoardScope(url) !== scope2)) return null;
+    if (!Array.isArray(state.visitedUrls) || state.visitedUrls.length < 1 || state.visitedUrls.length > MODERN_BOARD_RESUME_MAX_HOPS || state.visitedUrls.some((url) => normalizedBoardScope(url) !== scope)) return null;
     try {
       if (new URL(state.targetUrl).href !== new URL(currentUrl).href) return null;
     } catch {
@@ -5690,14 +5570,14 @@ body.${ARTICLE_BODY_CLASS} #genesis-content.content {
     return state;
   }
   function nextModernBoardResumeState(currentUrl, targetUrl, previous = null, now = Date.now()) {
-    const scope2 = normalizedBoardScope(currentUrl);
-    if (!scope2 || normalizedBoardScope(targetUrl) !== scope2) {
+    const scope = normalizedBoardScope(currentUrl);
+    if (!scope || normalizedBoardScope(targetUrl) !== scope) {
       return { status: "invalid" };
     }
     const current = new URL(currentUrl).href;
     const target = new URL(targetUrl).href;
     if (current === target) return { status: "invalid" };
-    const prior = previous?.version === 1 && previous.scope === scope2 && Number.isFinite(previous.startedAt) && now - previous.startedAt <= MODERN_BOARD_RESUME_MAX_AGE_MS && now >= previous.startedAt && Array.isArray(previous.visitedUrls) ? previous : null;
+    const prior = previous?.version === 1 && previous.scope === scope && Number.isFinite(previous.startedAt) && now - previous.startedAt <= MODERN_BOARD_RESUME_MAX_AGE_MS && now >= previous.startedAt && Array.isArray(previous.visitedUrls) ? previous : null;
     const visitedUrls = prior ? prior.visitedUrls : [];
     if (visitedUrls.includes(target) || visitedUrls.length >= MODERN_BOARD_RESUME_MAX_HOPS) {
       return { status: "limit" };
@@ -5706,7 +5586,7 @@ body.${ARTICLE_BODY_CLASS} #genesis-content.content {
       status: "ready",
       state: {
         version: 1,
-        scope: scope2,
+        scope,
         targetUrl: target,
         startedAt: prior?.startedAt || now,
         visitedUrls: [...visitedUrls, target]
@@ -6667,10 +6547,11 @@ ${settings.password}`;
     if (document2.querySelector(
       '#challenge-form, #challenge-stage, #challenge-running, #cf-challenge-running, form[action*="/cdn-cgi/challenge-platform/"], [id^="cf-chl-widget-"]'
     )) return true;
+    const body = String(document2.body?.textContent || "").slice(0, 8e3);
+    if (/sorry,? you have been blocked/i.test(body) && /(?:why have i been blocked|cloudflare ray id|you are unable to access)/i.test(body)) return true;
     const title = String(document2.title || "").trim();
     const titleSignals = /just a moment|attention required|one more step|请稍候|請稍候|稍等片刻|安全验证|安全驗證/i.test(title);
     if (!titleSignals) return false;
-    const body = String(document2.body?.textContent || "").slice(0, 4e3);
     return /cloudflare|verify (?:you are|that you are) human|checking your browser|checking if the site connection is secure|正在检查|正在檢查|验证您是人类|驗證您是人類|人机验证|人機驗證|请确认您是真人|請確認您是真人/i.test(body) || Boolean(document2.querySelector('iframe[src*="challenges.cloudflare.com"], .cf-turnstile'));
   }
   function sameBatchThread(activeUrl, currentUrl) {
@@ -6688,7 +6569,6 @@ ${settings.password}`;
   }
   function reportBatchCloudflareChallenge(document2, pageUrl, read2 = globalThis.GM_getValue, write = globalThis.GM_setValue, now = Date.now()) {
     if (typeof read2 !== "function" || typeof write !== "function" || !isCloudflareChallengePage(document2)) return false;
-    stopAutomaticRequests(pageUrl, restrictionError(403));
     const session = read2(BATCH_CF_SESSION_KEY, null);
     if (!session || !session.id || !Array.isArray(session.urls) || !Number.isFinite(session.updatedAt) || now - session.updatedAt > 12e4 || now < session.updatedAt - 3e4) return false;
     let current;
@@ -6769,9 +6649,9 @@ ${settings.password}`;
     button.style.background = state === "error" ? "#a96b26" : state === "done" ? "#257b61" : "#398bd4";
   }
   function ensureModernDownloadStatus(document2) {
-    const header2 = document2?.querySelector(".thread-header");
-    if (!header2) return null;
-    const row = header2.querySelector(".thread-header-nums") || header2;
+    const header = document2?.querySelector(".thread-header");
+    if (!header) return null;
+    const row = header.querySelector(".thread-header-nums") || header;
     const actions = row.querySelector(".thread-header-actions");
     let status = document2.getElementById("x1080x-ex-download-status");
     if (!status) {
@@ -6856,6 +6736,7 @@ ${settings.password}`;
 
   // src/userscript.js
   var STORAGE_KEY2 = "x1080x-ex:domains";
+  var HDBLOG_EXPAND_PREVIEW_IMAGES_KEY2 = "x1080x-ex:hdblog-expand-preview-images";
   var AGAGHHH_BATCH_OPEN_ENABLED_KEY = "x1080x-ex:agaghhh-batch-open-enabled";
   var AGAGHHH_DOWNLOAD_ENABLED_KEY = "x1080x-ex:agaghhh-download-enabled";
   var HDBLOG_BATCH_OPEN_ENABLED_KEY2 = "x1080x-ex:hdblog-batch-open-enabled";
@@ -7394,9 +7275,9 @@ ${domains.join("\n")}
     return stored && typeof stored === "object" && !Array.isArray(stored) ? stored : {};
   }
   function batchProgressTarget() {
-    const scope2 = batchProgressScopeKey();
-    if (!scope2) return "";
-    const saved = rememberedBatchProgressUrl(readBatchProgressMap(), scope2, location.href, batchProgressScopeKey);
+    const scope = batchProgressScopeKey();
+    if (!scope) return "";
+    const saved = rememberedBatchProgressUrl(readBatchProgressMap(), scope, location.href, batchProgressScopeKey);
     return batchOpenHistoryConfig()?.kind === "agaghhh" ? toAgaghhhPrimaryUrl(saved) : saved;
   }
   function startAutomaticLegacyHistoryMigration() {
@@ -7416,10 +7297,10 @@ ${domains.join("\n")}
   }
   function rememberBatchProgressTarget(url) {
     const config = batchOpenHistoryConfig();
-    const scope2 = batchProgressScopeKey();
-    if (!config || !scope2 || !url || !isBatchProgressLocatorEnabled() || typeof GM_setValue !== "function") return false;
+    const scope = batchProgressScopeKey();
+    if (!config || !scope || !url || !isBatchProgressLocatorEnabled() || typeof GM_setValue !== "function") return false;
     const map = readBatchProgressMap();
-    map[scope2] = { url, updatedAt: Date.now() };
+    map[scope] = { url, updatedAt: Date.now() };
     const entries = Object.entries(map).sort((left, right) => Number(right[1]?.updatedAt || 0) - Number(left[1]?.updatedAt || 0)).slice(0, 100);
     GM_setValue(config.progressMapKey, Object.fromEntries(entries));
     refreshBatchProgressLocatorButton();
@@ -7534,6 +7415,140 @@ main#genesis-content article.entry .entry-title a[${BATCH_OPEN_HISTORY_ATTR}="1"
   }
   function isBatchOpenPage() {
     return isForumDisplayPage() || Boolean(document.querySelector("main#genesis-content article.entry .entry-title a[href]"));
+  }
+  function normalizedLabel(value) {
+    return String(value ?? "").replace(/\s+/g, " ").trim();
+  }
+  function isFollowing(reference, element) {
+    return Boolean(reference.compareDocumentPosition(element) & 4);
+  }
+  function isHdblogPreviewBoundary(element) {
+    if (!element || element.querySelector("img")) return false;
+    const text = normalizedLabel(element.textContent);
+    return /^(?:downloads?(?: links?)?|links?|magnets?(?: links?)?|torrents?(?: links?)?|password|info(?:rmation)?|下载(?:链接)?|下載(?:連結)?|磁力(?:链接|連結)?|种子|種子|解压密码|解壓密碼)\s*[:：]?$/i.test(text);
+  }
+  function largestSrcsetUrl4(document2, value) {
+    const candidates = String(value ?? "").split(",").map((part) => part.trim()).filter(Boolean).map((part, order) => {
+      const [url, descriptor = ""] = part.split(/\s+/, 2);
+      const match = descriptor.match(/^(\d+(?:\.\d+)?)(w|x)$/i);
+      let score = order;
+      if (match) {
+        const amount = Number(match[1]);
+        score = match[2].toLowerCase() === "w" ? amount : amount * 1e5;
+      }
+      try {
+        return { url: new URL(url, document2.baseURI).href, score };
+      } catch {
+        return null;
+      }
+    }).filter(Boolean).sort((a, b) => b.score - a.score);
+    return candidates[0]?.url || "";
+  }
+  function directImageHref2(document2, anchor) {
+    const href = anchor?.getAttribute("href");
+    if (!href) return "";
+    try {
+      const url = new URL(href, document2.baseURI);
+      if (!/^https?:$/.test(url.protocol)) return "";
+      return /\.(?:jpe?g|png|webp|gif|avif)$/i.test(url.pathname) ? url.href : "";
+    } catch {
+      return "";
+    }
+  }
+  function hdblogPreviewImageUrl(document2, image, forcedUrl = "") {
+    const anchor = image.closest("a[href]");
+    const candidates = [
+      forcedUrl,
+      directImageHref2(document2, anchor),
+      image.getAttribute("data-original"),
+      image.getAttribute("data-lazy-src"),
+      image.getAttribute("data-src"),
+      largestSrcsetUrl4(document2, image.getAttribute("data-srcset")),
+      largestSrcsetUrl4(document2, image.getAttribute("srcset")),
+      image.currentSrc,
+      image.getAttribute("src")
+    ];
+    for (const candidate of candidates) {
+      if (!candidate || /^(?:data:|blob:|javascript:)/i.test(candidate)) continue;
+      try {
+        const url = new URL(candidate, document2.baseURI);
+        if (/^https?:$/.test(url.protocol)) return url.href;
+      } catch {
+      }
+    }
+    return "";
+  }
+  function styleHdblogPreviewImage(image, fullUrl) {
+    if (!fullUrl) return false;
+    image.src = fullUrl;
+    [
+      "srcset",
+      "sizes",
+      "width",
+      "height",
+      "data-original",
+      "data-lazy-src",
+      "data-src",
+      "data-srcset",
+      "data-lazy-srcset"
+    ].forEach((attribute) => image.removeAttribute(attribute));
+    image.loading = "eager";
+    image.dataset.x1080xPreviewExpanded = "1";
+    image.style.setProperty("display", "block", "important");
+    image.style.setProperty("width", "100%", "important");
+    image.style.setProperty("max-width", "100%", "important");
+    image.style.setProperty("height", "auto", "important");
+    image.style.setProperty("max-height", "none", "important");
+    image.style.setProperty("object-fit", "contain", "important");
+    image.style.setProperty("margin", "12px auto", "important");
+    makePreviewGestureFriendly(image);
+    return true;
+  }
+  function expandHdblogPreviewImages2() {
+    if (!isAllowedHost(location.hostname, ["javclub.me", "hdblog.me"])) return 0;
+    const content = document.querySelector(
+      "main#genesis-content article.entry .entry-content, article.entry .entry-content, .entry-content"
+    );
+    if (!content) return 0;
+    const markers = [...content.querySelectorAll("p, strong, b, h1, h2, h3, h4, h5, h6")];
+    const marker = markers.find((element) => /^preview\s*[:：]?$/i.test(normalizedLabel(element.textContent)));
+    if (!marker) return 0;
+    const boundary = markers.find((element) => isFollowing(marker, element) && isHdblogPreviewBoundary(element));
+    const related = [...content.querySelectorAll('.yarpp, .yarpp-related, .related-posts, [class*="related-posts"]')].find((element) => isFollowing(marker, element));
+    const isInPreviewRange = (element) => isFollowing(marker, element) && (!boundary || !isFollowing(boundary, element)) && (!related || !isFollowing(related, element)) && !element.closest('.yarpp, .yarpp-related, .yarpp-custom-thumbnails, .related-posts, [class*="related-posts"]');
+    let expanded = 0;
+    const handledImages = /* @__PURE__ */ new Set();
+    const anchors = [...content.querySelectorAll("a[href]")].filter(isInPreviewRange);
+    anchors.forEach((anchor) => {
+      const fullUrl = directImageHref2(document, anchor);
+      if (!fullUrl) return;
+      let image = anchor.querySelector("img");
+      if (!image) {
+        image = document.createElement("img");
+        image.alt = normalizedLabel(anchor.textContent) || "Preview";
+        anchor.replaceChildren(image);
+      }
+      if (styleHdblogPreviewImage(image, fullUrl)) {
+        anchor.href = fullUrl;
+        anchor.style.setProperty("display", "block", "important");
+        anchor.style.setProperty("max-width", "100%", "important");
+        handledImages.add(image);
+        expanded += 1;
+      }
+    });
+    [...content.querySelectorAll("img")].filter((image) => isInPreviewRange(image) && !handledImages.has(image)).forEach((image) => {
+      const fullUrl = hdblogPreviewImageUrl(document, image);
+      if (!styleHdblogPreviewImage(image, fullUrl)) return;
+      const anchor = image.closest("a[href]");
+      if (anchor && content.contains(anchor)) {
+        const directUrl = directImageHref2(document, anchor);
+        if (directUrl) anchor.href = directUrl;
+        anchor.style.setProperty("display", "block", "important");
+        anchor.style.setProperty("max-width", "100%", "important");
+      }
+      expanded += 1;
+    });
+    return expanded;
   }
   function readBatchOpenIntervalMs2(key, fallback) {
     if (typeof GM_getValue !== "function") return fallback;
@@ -7786,7 +7801,6 @@ main#genesis-content article.entry .entry-title a[${BATCH_OPEN_HISTORY_ATTR}="1"
     setBatchControlState(button, "running");
     const onCloudflare = (event) => {
       if (!event || event.sessionId !== state.sessionId || state.cfChallenge) return;
-      stopAutomaticRequests(event.url, restrictionError(403));
       state.cfChallenge = event;
       const historyId = batchOpenHistoryId(event.url);
       if (historyId && !state.previousHistory.has(historyId)) {
@@ -7823,13 +7837,6 @@ main#genesis-content article.entry .entry-title a[${BATCH_OPEN_HISTORY_ATTR}="1"
       for (const [index, thread] of threads.entries()) {
         checkCloudflare();
         if (state.cancelled) break;
-        try {
-          assertAutomaticRequestAllowed(thread.url);
-        } catch (error) {
-          state.cancelled = true;
-          window.alert(error.message);
-          break;
-        }
         renderCompactBatchControl(
           button,
           "batch",
@@ -8494,19 +8501,24 @@ ${failures.join("\n")}
     renderCompactBatchControl(button, "locator", "\u5B9A\u4F4D\u6D4F\u89C8\u8FDB\u5EA6", "", tooltip);
     button.style.background = "#6d7d87";
   }
+  function rejectRestrictedBatchResponse(status, html = "", challengeHeader = "") {
+    const challenged = /\bchallenge\b/i.test(challengeHeader) || html && isCloudflareChallengePage(new window.DOMParser().parseFromString(html, "text/html"));
+    if (status === 403 || status === 429 || challenged) {
+      throw Object.assign(new Error(challenged ? "\u7F51\u7AD9\u8981\u6C42\u9A8C\u8BC1\uFF0C\u5DF2\u505C\u6B62\u5B9A\u4F4D\u6D4F\u89C8\u8FDB\u5EA6" : `HTTP ${status}\uFF1A\u7F51\u7AD9\u9650\u5236\u8BBF\u95EE\uFF0C\u5DF2\u505C\u6B62\u5B9A\u4F4D\u6D4F\u89C8\u8FDB\u5EA6`), { restricted: true });
+    }
+  }
   async function requestBatchListPageHtml(url) {
-    assertAutomaticRequestAllowed(url);
     let lastError = null;
     if (typeof window.fetch === "function") {
       try {
         const response = await window.fetch(url, { credentials: "include" });
-        checkAutomaticResponse(url, response);
-        if (!response.ok) throw Object.assign(new Error(`HTTP ${response.status}`), { status: response.status });
+        rejectRestrictedBatchResponse(response.status, "", response.headers?.get?.("cf-mitigated"));
+        if (!response.ok) throw new Error(`HTTP ${response.status}`);
         const html = await response.text();
-        checkAutomaticResponse(url, { status: response.status, headers: response.headers, responseText: html });
+        rejectRestrictedBatchResponse(response.status, html);
         return html;
       } catch (error) {
-        if (error?.restricted || error?.status) throw error;
+        if (error?.restricted) throw error;
         lastError = error;
       }
     }
@@ -8520,15 +8532,12 @@ ${failures.join("\n")}
         timeout: 15e3,
         onload: (response) => {
           try {
-            checkAutomaticResponse(url, response);
+            const challengeHeader = String(response.responseHeaders || "").match(/^cf-mitigated:\s*([^\r\n]+)/im)?.[1];
+            rejectRestrictedBatchResponse(response.status, response.responseText || "", challengeHeader);
+            if (response.status < 200 || response.status >= 400) reject(new Error(`HTTP ${response.status}`));
+            else resolve(response.responseText || "");
           } catch (error) {
             reject(error);
-            return;
-          }
-          if (response.status < 200 || response.status >= 400) {
-            reject(new Error(`HTTP ${response.status}`));
-          } else {
-            resolve(response.responseText || "");
           }
         },
         ontimeout: () => reject(new Error("\u8BFB\u53D6\u5206\u9875\u8D85\u65F6")),
@@ -8611,9 +8620,7 @@ ${failures.join("\n")}
       ];
       let result = null;
       let firstUnreadable = null;
-      let remainingPages = 120;
       for (const plan of plans) {
-        if (remainingPages <= 0) break;
         const attempt = await scanBatchProgressPages({
           startUrl: plan.startUrl,
           currentUrl: location.href,
@@ -8624,7 +8631,7 @@ ${failures.join("\n")}
           getId: batchOpenHistoryId,
           getIds: batchThreadHistoryKeys,
           getScope: batchProgressScopeKey,
-          maxPages: Math.min(plan.maxPages, remainingPages),
+          maxPages: plan.maxPages,
           onProgress: ({ checked, opened, unopened }) => {
             if (plan.saved) savedPageReadable = true;
             renderCompactBatchControl(
@@ -8641,7 +8648,6 @@ ${failures.join("\n")}
         });
         if (scan.cancelled || attempt.status === "cancelled") return;
         result = attempt;
-        remainingPages -= Math.max(1, Number(attempt.inspected || attempt.checked || 0));
         if (attempt.status === "unreadable" && !firstUnreadable) firstUnreadable = attempt;
         if (attempt.status === "found") break;
       }
@@ -9046,6 +9052,8 @@ ${title}`;
   if (isAllowedHost(location.hostname, getConfiguredDomains())) {
     watchBatchCloudflareChallenge(document, location.href);
     if (!isCloudflareChallengePage(document)) {
+      const expandHdblogPreview = typeof GM_getValue !== "function" || GM_getValue(HDBLOG_EXPAND_PREVIEW_IMAGES_KEY2, true) !== false;
+      if (expandHdblogPreview) expandHdblogPreviewImages2();
       if (isThreadPage2()) {
         if (isAgaghhhHost(location) && isBatchOpenHistoryEnabled() && (!/^\/resources\/[a-z0-9]+\/?$/i.test(location.pathname) || document.querySelector(".thread-header h1, #first-post"))) {
           rememberBatchOpenedThread(location.href);
@@ -9363,22 +9371,22 @@ ${title}`;
   }
   function parseAvWikiActressesFromDocument(document2, code = "") {
     if (!document2) return "";
-    const scope2 = scopeForCode(document2, code);
-    if (!scope2) return "";
-    for (const row of scope2.querySelectorAll("tr")) {
+    const scope = scopeForCode(document2, code);
+    if (!scope) return "";
+    for (const row of scope.querySelectorAll("tr")) {
       const cells = [...row.querySelectorAll(":scope > th, :scope > td")];
       if (cells.length < 2) continue;
       if (/^AV女優名\s*[:：]?$/i.test(normalizeText7(cells[0].textContent))) {
         return nodeActressText(cells[1]);
       }
     }
-    for (const term of scope2.querySelectorAll("dt")) {
+    for (const term of scope.querySelectorAll("dt")) {
       if (!/^AV女優名\s*[:：]?$/i.test(normalizeText7(term.textContent))) continue;
       const value = term.nextElementSibling;
       const text2 = nodeActressText(value);
       if (text2) return text2;
     }
-    const labels = [...scope2.querySelectorAll("strong, b, span, div, p, li")].filter((element) => /^AV女優名\s*[:：]?$/i.test(normalizeText7(element.textContent)));
+    const labels = [...scope.querySelectorAll("strong, b, span, div, p, li")].filter((element) => /^AV女優名\s*[:：]?$/i.test(normalizeText7(element.textContent)));
     for (const label of labels) {
       const candidates = [
         label.nextElementSibling,
@@ -9390,7 +9398,7 @@ ${title}`;
         if (text2) return text2;
       }
     }
-    const text = String(scope2.innerText || scope2.textContent || "").replace(/\r/g, "");
+    const text = String(scope.innerText || scope.textContent || "").replace(/\r/g, "");
     const lines = text.split("\n").map((line) => normalizeText7(line)).filter(Boolean);
     const labelIndex = lines.findIndex((line) => /^AV女優名\s*[:：]?$/i.test(line));
     if (labelIndex >= 0) return normalizeText7(lines[labelIndex + 1] || "");
@@ -11188,8 +11196,8 @@ ${name}`;
     dialog.setAttribute("role", "dialog");
     dialog.setAttribute("aria-modal", "true");
     dialog.setAttribute("aria-label", "x1080x-ex \u8BBE\u7F6E\u4E2D\u5FC3");
-    const header2 = document2.createElement("div");
-    header2.className = "header";
+    const header = document2.createElement("div");
+    header.className = "header";
     const heading = document2.createElement("div");
     const title = document2.createElement("h2");
     title.textContent = "x1080x-ex \u8BBE\u7F6E\u4E2D\u5FC3";
@@ -11201,7 +11209,7 @@ ${name}`;
     closeButton.className = "close";
     closeButton.setAttribute("aria-label", "\u5173\u95ED\u8BBE\u7F6E\u4E2D\u5FC3");
     closeButton.textContent = "\xD7";
-    header2.append(heading, closeButton);
+    header.append(heading, closeButton);
     const nav = document2.createElement("nav");
     nav.className = "tabs";
     nav.setAttribute("role", "tablist");
@@ -11339,7 +11347,7 @@ ${name}`;
       panes.set(site.key, pane);
       content.append(pane);
     }
-    dialog.append(header2, nav, content, status);
+    dialog.append(header, nav, content, status);
     backdrop.append(dialog);
     root.append(style, backdrop);
     document2.body.append(host);
@@ -11354,48 +11362,16 @@ ${name}`;
     return true;
   }
 
-  // src/preview-controller.js
-  var installed = /* @__PURE__ */ new WeakSet();
-  function installJavclubPreviewController(document2 = globalThis.document, location2 = globalThis.location) {
-    if (!document2 || !/(^|\.)(javclub\.me|hdblog\.me)$/.test(location2?.hostname || "") || installed.has(document2)) return;
-    installed.add(document2);
-    const stopForChallenge = () => {
-      if (!isCloudflareChallengePage(document2)) return false;
-      stopAutomaticRequests(location2.href, restrictionError(403));
-      return true;
-    };
-    if (stopForChallenge()) return;
-    const run = async () => {
-      if (stopForChallenge()) return;
-      try {
-        assertAutomaticRequestAllowed(location2.href);
-        const resolved = await installHdblogReferResolver(document2, location2);
-        assertAutomaticRequestAllowed(location2.href);
-        if (!resolved) await installHdblogPreviewImages(document2, location2);
-        assertAutomaticRequestAllowed(location2.href);
-        await installHdblogJavfreeFallback(document2, location2);
-      } catch (error) {
-        console.warn("[x1080x-ex] JavClub \u81EA\u52A8\u5904\u7406\u505C\u6B62", error?.message);
-      }
-    };
-    if (document2.visibilityState === "hidden") {
-      const onVisible = () => {
-        if (document2.visibilityState !== "visible") return;
-        document2.removeEventListener("visibilitychange", onVisible);
-        void run();
-      };
-      document2.addEventListener("visibilitychange", onVisible);
-    } else return run();
-  }
-
   // src/index.js
   installUnifiedSettingsMenu();
   installFc2cmadbEnhancement();
   installAgaghhhEnhancement();
   installQbittorrentSettings();
   installHdblogImageHostSettings();
+  installHdblogReferResolver();
   installHdblogArticleEnhancement();
-  installJavclubPreviewController();
+  installHdblogPreviewImages();
+  void installHdblogJavfreeFallback();
   installHdblogSearchEnhancement();
   installJavfreeEnhancement();
   installSehuatangEnhancement();
