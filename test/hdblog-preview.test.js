@@ -81,7 +81,8 @@ test('hdblog 文章页将 Preview 缩略图和图片链接直接展开为大图'
     assert.equal(first.closest('a')?.draggable, false);
     assert.equal(first.style.getPropertyValue('-webkit-user-drag'), 'none');
     assert.equal(first.closest('a')?.style.getPropertyValue('-webkit-user-drag'), 'none');
-    assert.equal(first.style.getPropertyValue('width'), '100%');
+    assert.equal(first.style.getPropertyValue('width'), 'auto');
+    assert.equal(first.style.getPropertyValue('max-width'), '100%');
     assert.equal(first.style.getPropertyPriority('width'), 'important');
     assert.equal(first.style.getPropertyValue('height'), 'auto');
 

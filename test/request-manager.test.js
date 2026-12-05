@@ -32,3 +32,23 @@ test('sequential tasks do not overlap', async () => {
   });
   assert.deepEqual(result, [1,2,3]);
 });
+
+test('shared pause respects Retry-After across independent tab runtimes', async () => {
+  const store = new Map();
+  const oldGet = globalThis.GM_getValue, oldSet = globalThis.GM_setValue;
+  globalThis.GM_getValue = (key, fallback) => store.get(key) ?? fallback;
+  globalThis.GM_setValue = (key, value) => store.set(key, value);
+  try {
+    const tab1 = await import('../src/request-manager.js?tab1');
+    const tab2 = await import('../src/request-manager.js?tab2');
+    const url = 'https://javclub.me/refer/example';
+    const before = Date.now();
+    assert.throws(() => tab1.checkAutomaticResponse(url, {status:429, responseHeaders:'Retry-After: 3600'}));
+    assert.throws(() => tab2.assertAutomaticRequestAllowed('https://hdblog.me/article', before + 1800000), error => error.restricted);
+    assert.ok(store.get('x1080x-ex:automatic-request-stop:javclub').until >= before + 3600000);
+    assert.doesNotThrow(() => tab2.assertAutomaticRequestAllowed('https://unrelated.example/article'));
+  } finally {
+    if (oldGet === undefined) delete globalThis.GM_getValue; else globalThis.GM_getValue = oldGet;
+    if (oldSet === undefined) delete globalThis.GM_setValue; else globalThis.GM_setValue = oldSet;
+  }
+});
