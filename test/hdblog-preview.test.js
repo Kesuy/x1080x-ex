@@ -249,3 +249,32 @@ test('JavClub pause leaves local refer untouched while explicit external images 
     assert.equal(requests, 0);
   } finally { restore(); dom.window.close(); }
 });
+
+
+test('external lazy thumbnail inside an unresolved refer is activated without changing or requesting the link', () => {
+  const dom = new JSDOM('<article><div class="entry-content"><p>Preview:</p><a href="/refer/token"><img src="data:image/gif;base64,R0lGODlhAQABAIAAAAUEBA==" data-src="https://cdn.example.test/thumb.jpg"></a></div></article>', {url:'https://javclub.me/456.html'});
+  const doc = dom.window.document;
+  expandHdblogPreviewImages(doc, dom.window.location, {externalOnly:true});
+  assert.equal(doc.querySelector('img').src, 'https://cdn.example.test/thumb.jpg');
+  assert.equal(doc.querySelector('img').loading, 'eager');
+  assert.equal(doc.querySelector('a').href, 'https://javclub.me/refer/token');
+  dom.window.close();
+});
+test('controller handles Preview inserted after initialization without a recurring scan', async () => {
+  const dom = new JSDOM('<article><div class="entry-content"><p>Preview:</p></div></article>', {url:'https://javclub.me/987.html'});
+  const restore = installDomGlobals(dom.window);
+  try {
+    const doc = dom.window.document;
+    await installJavclubPreviewController(doc, dom.window.location);
+    doc.querySelector('.entry-content').insertAdjacentHTML('beforeend','<a href="https://late.example.test/full.jpg"><img src="https://late.example.test/thumb.jpg"></a>');
+    await new Promise(resolve => setTimeout(resolve, 0));
+    assert.equal(doc.querySelector('img').src,'https://late.example.test/full.jpg');
+    assert.equal(doc.querySelector('img').loading,'eager');
+  } finally { restore(); dom.window.close(); }
+});
+test('lazy image URL is preferred over a generic HTTP placeholder', () => {
+  const dom = new JSDOM('<article><p>Preview:</p><img src="https://cdn.example.test/blank.jpg" data-actualsrc="https://cdn.example.test/actual.jpg"></article>',{url:'https://javclub.me/987.html'});
+  expandHdblogPreviewImages(dom.window.document, dom.window.location, {externalOnly:true});
+  assert.equal(dom.window.document.querySelector('img').src,'https://cdn.example.test/actual.jpg');
+  dom.window.close();
+});

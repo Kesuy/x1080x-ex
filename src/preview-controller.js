@@ -1,6 +1,6 @@
 import { isCloudflareChallengePage } from './batch-cf-detection.js';
 import { installHdblogReferResolver } from './hdblog-refer.js';
-import { installHdblogPreviewImages } from './hdblog-preview.js';
+import { installHdblogPreviewImages, hasHdblogPreviewCandidates } from './hdblog-preview.js';
 import { installHdblogJavfreeFallback } from './javfree.js';
 import { isAutomaticRequestAllowed, stopAutomaticRequests, restrictionError } from './request-manager.js';
 const installed = new WeakMap();
@@ -17,6 +17,23 @@ export function installJavclubPreviewController(document = globalThis.document, 
   // Process only explicit external URLs already present in a normally loaded
   // document. A site-local pause does not deny access to an independent host.
   const external = Promise.resolve(installHdblogPreviewImages(document, location, { externalOnly: true })).catch(report);
+  // A site may insert the preview marker/images after document-idle.
+  // Observe only if the first scan found no candidates, and process at most
+  // one late insertion. No repeated network scan or retry of denied requests.
+  const root = document.querySelector('article .entry-content, article .post-content, article');
+  if (root && !hasHdblogPreviewCandidates(document, location) && document.defaultView?.MutationObserver) {
+    const view = document.defaultView;
+    let timer;
+    const observer = new view.MutationObserver(() => {
+      if (stopForChallenge()) { observer.disconnect(); view.clearTimeout(timer); return; }
+      if (!hasHdblogPreviewCandidates(document, location)) return;
+      observer.disconnect();
+      view.clearTimeout(timer);
+      void Promise.resolve(installHdblogPreviewImages(document, location, { externalOnly: true })).catch(report);
+    });
+    observer.observe(root, { childList: true, subtree: true, characterData: true });
+    timer = view.setTimeout(() => observer.disconnect(), 5000);
+  }
   const foreground = async () => {
     await external;
     if (stopForChallenge() || !isAutomaticRequestAllowed(location.href)) return;

@@ -60,7 +60,8 @@ export function checkAutomaticResponse(url, response) {
   const html = String(response?.responseText ?? response?.response ?? '').slice(0, 20000);
   const challenge = /\bchallenge\b/i.test(header(headers, 'cf-mitigated'))
     || /<title[^>]*>\s*(?:Just a moment|Attention Required|One more step)/i.test(html)
-    || /id=["'](?:challenge-form|cf-challenge-running)["']/i.test(html);
+    || /id=["'](?:challenge-form|cf-challenge-running)["']/i.test(html)
+    || (/sorry,? you have been blocked/i.test(html) && /(?:why have i been blocked|cloudflare ray id|you are unable to access)/i.test(html));
   if (status === 403 || status === 429 || challenge) {
     const error = restrictionError(status, challenge ? '检测到网站验证，自动请求已停止。' : `HTTP ${status}：自动请求已停止。`);
     stopAutomaticRequests(url, error, headers);

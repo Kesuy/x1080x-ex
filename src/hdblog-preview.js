@@ -89,13 +89,14 @@ function largestSrcsetUrl(document, value) {
   return candidates[0]?.url || '';
 }
 
+const LAZY_IMAGE_ATTRS = ['data-original', 'data-lazy-src', 'data-src', 'data-lazyload', 'data-actualsrc', 'data-original-src'];
 function previewThumbnailUrl(document, image) {
   const candidates = [
+    ...LAZY_IMAGE_ATTRS.map(key => image?.getAttribute(key)),
+    largestSrcsetUrl(document, image?.getAttribute('data-lazy-srcset')),
+    largestSrcsetUrl(document, image?.getAttribute('data-srcset')),
     image?.currentSrc,
     image?.getAttribute('src'),
-    image?.getAttribute('data-original'),
-    image?.getAttribute('data-lazy-src'),
-    image?.getAttribute('data-src'),
   ];
   for (const candidate of candidates) {
     const url = absoluteHttpUrl(document, candidate);
@@ -104,6 +105,19 @@ function previewThumbnailUrl(document, image) {
   return '';
 }
 
+// Promote an image URL that the article actually supplies, without resolving
+// or modifying the enclosing link. A placeholder src is not the lazy image.
+function activateExistingPreviewThumbnail(document, image) {
+  if (!image || image.dataset.x1080xPreviewState) return;
+  const url = previewThumbnailUrl(document, image);
+  if (!canLoadPreviewUrl(url, true)) return;
+  image.loading = 'eager';
+  if (image.src === url) return;
+  // Only restore the explicit external source; leave anchor and lazy metadata
+  // intact so the original site can still handle its own image.
+  image.src = url;
+  image.dataset.x1080xPreviewThumbnail = '1';
+}
 function bestPreviewImageUrl(document, image) {
   const anchor = image.closest('a[href]');
   if (pixhostShowHref(document, anchor) || isUnresolvedRefer(document, anchor)) return '';
@@ -111,9 +125,7 @@ function bestPreviewImageUrl(document, image) {
   const rawCandidates = [
     directImageHref(document, anchor),
     image.getAttribute('data-orig-file'),
-    image.getAttribute('data-original'),
-    image.getAttribute('data-lazy-src'),
-    image.getAttribute('data-src'),
+    ...LAZY_IMAGE_ATTRS.map(key => image.getAttribute(key)),
     image.currentSrc,
     image.getAttribute('src'),
   ];
@@ -123,7 +135,7 @@ function bestPreviewImageUrl(document, image) {
     if (!direct) continue;
     const original = wordpressOriginalUrl(document, direct);
     if (original) return original;
-    if (candidate === rawCandidates[0] || candidate === image.getAttribute('data-orig-file')) {
+    if (candidate === rawCandidates[0] || candidate === image.getAttribute('data-orig-file') || LAZY_IMAGE_ATTRS.some(key => candidate === image.getAttribute(key))) {
       return direct;
     }
   }
@@ -243,7 +255,9 @@ function styleExpandedImage(image, fullUrl) {
   }
 
   // Layout markers are not proof that the network image loaded.
-  const original = new Map(['src', 'srcset', 'sizes', 'width', 'height', 'loading', 'data-original', 'data-lazy-src', 'data-src', 'data-srcset', 'data-lazy-srcset'].map(key => [key, image.getAttribute(key)]));
+  const original = new Map(['src', 'srcset', 'sizes', 'width', 'height', 'loading', ...LAZY_IMAGE_ATTRS, 'data-srcset', 'data-lazy-srcset'].map(key => [key, image.getAttribute(key)]));
+  const originalAnchor = image.closest('a[href]');
+  const originalHref = originalAnchor?.getAttribute('href');
   image.dataset.x1080xPreviewState = 'loading';
   const finish = (ok) => {
     if (image.dataset.x1080xPreviewState !== 'loading') return;
@@ -252,19 +266,26 @@ function styleExpandedImage(image, fullUrl) {
     image.dataset.x1080xPreviewState = ok ? 'loaded' : 'error';
     if (!ok) {
       image.dataset.x1080xPreviewFailedUrl = fullUrl;
+      delete image.dataset.x1080xPreviewLarge;
+      delete image.dataset.x1080xPreviewExpanded;
+      if (originalAnchor && originalHref) originalAnchor.setAttribute('href', originalHref);
       for (const [key, value] of original) {
         if (value === null) image.removeAttribute(key); else image.setAttribute(key, value);
       }
       image.title = '原图未加载，已保留原始图片；请检查网络或网站限制。';
+      console.warn('[x1080x-ex] Preview 图片加载失败', {host: new URL(fullUrl).hostname, reason: 'image-error-or-placeholder'});
     }
   };
-  const loaded = () => finish(image.naturalWidth > 0 && image.naturalHeight > 0 && !isPixhostRemovedPlaceholder(fullUrl, image.naturalWidth, image.naturalHeight));
+  const loaded = () => {
+    if (image.currentSrc && image.currentSrc !== fullUrl) return;
+    finish(image.naturalWidth > 0 && image.naturalHeight > 0 && !isPixhostRemovedPlaceholder(fullUrl, image.naturalWidth, image.naturalHeight));
+  };
   const failed = () => finish(false);
   image.addEventListener('load', loaded);
   image.addEventListener('error', failed);
   [
     'srcset', 'sizes', 'width', 'height',
-    'data-original', 'data-lazy-src', 'data-src', 'data-srcset', 'data-lazy-srcset',
+    ...LAZY_IMAGE_ATTRS, 'data-srcset', 'data-lazy-srcset',
   ].forEach((attribute) => image.removeAttribute(attribute));
   // Known external image URLs do not require a JavClub request. Eager loading
   // also avoids unloaded zero-height lazy images in background tabs.
@@ -348,8 +369,11 @@ export function expandHdblogPreviewImages(document, locationObject = document?.l
       if (isUnresolvedRefer(document, anchor)) {
         // Keep the site-provided link intact. Only request a thumbnail URL
         // already supplied by the page, never infer a protected destination.
-        const thumbnail = previewThumbnailUrl(document, image);
-        if (thumbnail && !isJavclubRequestUrl(thumbnail) && canLoadPreviewUrl(thumbnail, true)) image.loading = 'eager';
+        activateExistingPreviewThumbnail(document, image);
+        return;
+      }
+      if (pixhostShowHref(document, anchor)) {
+        activateExistingPreviewThumbnail(document, image);
         return;
       }
       const url = bestPreviewImageUrl(document, image);
@@ -371,17 +395,24 @@ export async function expandHdblogPixhostPreviewImages(
   const anchors = [...content.querySelectorAll('a[href]')]
     .filter((anchor) => inPreviewRange(marker, boundary, anchor))
     .map((anchor) => ({ anchor, showUrl: pixhostShowHref(document, anchor) }))
-    .filter(({ showUrl }) => canLoadPreviewUrl(showUrl, externalOnly));
+    .filter(({ anchor, showUrl }) => !anchor.dataset.x1080xPreviewResolveState && canLoadPreviewUrl(showUrl, externalOnly));
 
   const { timeoutMs, retryCount } = getJavclubPreviewLoadingSettings();
   const results = await mapSequential(anchors, async ({ anchor, showUrl }) => {
     if (!isHdblogPreviewExpansionEnabled() || !canLoadPreviewUrl(showUrl, externalOnly)) return false;
     let image = anchor.querySelector('img');
+    activateExistingPreviewThumbnail(document, image);
     const thumbnailUrl = previewThumbnailUrl(document, image);
     const fullUrl = await resolvePixhostShowUrl(
       document, showUrl, thumbnailUrl, gmRequest, timeoutMs, retryCount
     );
-    if (!isHdblogPreviewExpansionEnabled() || !canLoadPreviewUrl(fullUrl, externalOnly)) return false;
+    if (!isHdblogPreviewExpansionEnabled() || !canLoadPreviewUrl(fullUrl, externalOnly)) {
+      anchor.dataset.x1080xPreviewResolveState = 'unavailable';
+      anchor.title = '图床原图地址未取得，保留原始图床链接。';
+      console.warn('[x1080x-ex] Preview 图床解析未成功', {host: new URL(showUrl).hostname});
+      return false;
+    }
+    anchor.dataset.x1080xPreviewResolveState = 'resolved';
     if (!image) {
       image = document.createElement('img');
       image.alt = normalizeText(anchor.textContent) || 'Preview';
@@ -391,6 +422,11 @@ export async function expandHdblogPixhostPreviewImages(
   });
 
   return results.filter(Boolean).length;
+}
+
+export function hasHdblogPreviewCandidates(document, locationObject = document?.location) {
+  const range = previewRange(document, locationObject);
+  return !!range && [...range.content.querySelectorAll('img, a[href]')].some(node => inPreviewRange(range.marker, range.boundary, node));
 }
 
 export function installHdblogPreviewImages(document = globalThis.document, locationObject = globalThis.location, options = {}, gmRequest = globalThis.GM_xmlhttpRequest) {

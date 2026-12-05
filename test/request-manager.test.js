@@ -52,3 +52,9 @@ test('shared pause respects Retry-After across independent tab runtimes', async 
     if (oldSet === undefined) delete globalThis.GM_setValue; else globalThis.GM_setValue = oldSet;
   }
 });
+
+test('recognizes explicit block HTML even if HTTP status is 200', () => {
+  const url = 'https://blocked-html.example/a';
+  assert.throws(() => checkAutomaticResponse(url,{status:200,responseText:'<h1>Sorry, you have been blocked</h1><h2>Why have I been blocked?</h2>'}), e => e.restricted);
+  assert.throws(() => assertAutomaticRequestAllowed(url), e => e.restricted);
+});
