@@ -68,3 +68,11 @@ test('maps a redirected Cloudflare challenge back to the original resource', () 
   assert.equal(store.get(BATCH_CF_EVENT_KEY)?.challengeUrl, redirected);
   doc.window.close();
 });
+
+test('recognizes explicit block pages, but not normal article text', () => {
+  const blocked = new JSDOM('<title>Access denied</title><h1>Sorry, you have been blocked</h1><p>Why have I been blocked?</p><p>Cloudflare Ray ID: test</p>');
+  const normal = new JSDOM('<title>Article</title><p>Sorry, you have been blocked</p>');
+  assert.equal(isCloudflareChallengePage(blocked.window.document), true);
+  assert.equal(isCloudflareChallengePage(normal.window.document), false);
+  blocked.window.close(); normal.window.close();
+});

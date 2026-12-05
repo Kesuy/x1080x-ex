@@ -2086,14 +2086,26 @@ function refreshBatchProgressLocatorButton(button = document.getElementById(BATC
   button.style.background = '#6d7d87';
 }
 
-async function requestBatchListPageHtml(url) {
+function rejectRestrictedBatchResponse(status, html = '', challengeHeader = '') {
+  const challenged = /\bchallenge\b/i.test(challengeHeader)
+    || (html && isCloudflareChallengePage(new window.DOMParser().parseFromString(html, 'text/html')));
+  if (status === 403 || status === 429 || challenged) {
+    throw Object.assign(new Error(challenged ? '网站要求验证，已停止定位浏览进度' : `HTTP ${status}：网站限制访问，已停止定位浏览进度`), { restricted: true });
+  }
+}
+
+export async function requestBatchListPageHtml(url) {
   let lastError = null;
   if (typeof window.fetch === 'function') {
     try {
       const response = await window.fetch(url, { credentials: 'include' });
+      rejectRestrictedBatchResponse(response.status, '', response.headers?.get?.('cf-mitigated'));
       if (!response.ok) throw new Error(`HTTP ${response.status}`);
-      return await response.text();
+      const html = await response.text();
+      rejectRestrictedBatchResponse(response.status, html);
+      return html;
     } catch (error) {
+      if (error?.restricted) throw error;
       lastError = error;
     }
   }
@@ -2106,11 +2118,12 @@ async function requestBatchListPageHtml(url) {
       url,
       timeout: 15000,
       onload: (response) => {
-        if (response.status < 200 || response.status >= 400) {
-          reject(new Error(`HTTP ${response.status}`));
-        } else {
-          resolve(response.responseText || '');
-        }
+        try {
+          const challengeHeader = String(response.responseHeaders || '').match(/^cf-mitigated:\s*([^\r\n]+)/im)?.[1];
+          rejectRestrictedBatchResponse(response.status, response.responseText || '', challengeHeader);
+          if (response.status < 200 || response.status >= 400) reject(new Error(`HTTP ${response.status}`));
+          else resolve(response.responseText || '');
+        } catch (error) { reject(error); }
       },
       ontimeout: () => reject(new Error('读取分页超时')),
       onerror: (error) => reject(new Error(error?.error || '无法读取分页')),

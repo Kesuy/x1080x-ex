@@ -189,3 +189,27 @@ test('JavClub 関連作品 YARPP 推荐区不属于 Preview，缩略图和链接
     dom.window.close();
   }
 });
+
+// Keep the original v1.10.58 Preview regressions unchanged above.
+test('pagination stops after 403, 429 or explicit block HTML without alternate requests', async () => {
+  const dom = new JSDOM('<main></main>', {url:'https://javclub.me/'});
+  const restore = installDomGlobals(dom.window);
+  try {
+    const {requestBatchListPageHtml} = await import(`../src/userscript.js?pagination-denial=${Date.now()}`);
+    let fallbackCalls = 0;
+    globalThis.GM_xmlhttpRequest = () => { fallbackCalls++; };
+    for (const response of [
+      {status:403,ok:false},
+      {status:429,ok:false},
+      {status:200,ok:true,text:async()=>'<h1>Sorry, you have been blocked</h1><p>Why have I been blocked?</p>'},
+      {status:200,ok:true,headers:{get:()=> 'challenge'}},
+    ]) {
+      dom.window.fetch = async () => response;
+      await assert.rejects(requestBatchListPageHtml('https://javclub.me/page/2/'), e=>e.restricted);
+    }
+    assert.equal(fallbackCalls,0);
+    dom.window.fetch = async () => ({status:200,ok:true,text:async()=>'<main>normal</main>'});
+    assert.equal(await requestBatchListPageHtml('https://javclub.me/page/2/'),'<main>normal</main>');
+    assert.equal(fallbackCalls,0);
+  } finally { restore(); dom.window.close(); }
+});
