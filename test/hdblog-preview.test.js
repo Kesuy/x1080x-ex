@@ -73,7 +73,7 @@ test('hdblog 文章页将 Preview 缩略图和图片链接直接展开为大图'
     assert.equal(first.hasAttribute('srcset'), false);
     assert.equal(first.hasAttribute('width'), false);
     assert.equal(first.hasAttribute('height'), false);
-    assert.equal(first.loading, 'eager');
+    assert.equal(first.loading, 'lazy');
     assert.equal(first.dataset.x1080xPreviewExpanded, '1');
     assert.equal(first.draggable, false);
     assert.equal(first.closest('a')?.draggable, false);
@@ -188,4 +188,17 @@ test('JavClub 関連作品 YARPP 推荐区不属于 Preview，缩略图和链接
   } finally {
     dom.window.close();
   }
+});
+
+ test('failed expanded image restores original thumbnail and is not marked loaded', () => {
+  const dom = new JSDOM('<main><article class="entry"><div class="entry-content"><p>Preview:</p><a href="https://example.test/full.jpg"><img src="https://example.test/thumb.jpg"></a></div></article></main>', {url:'https://javclub.me/123.html'});
+  const image = dom.window.document.querySelector('img');
+  expandHdblogPreviewImages(dom.window.document, dom.window.location);
+  assert.equal(image.dataset.x1080xPreviewState, 'loading');
+  image.dispatchEvent(new dom.window.Event('error'));
+  assert.equal(image.dataset.x1080xPreviewState, 'error');
+  assert.equal(image.src, 'https://example.test/thumb.jpg');
+  expandHdblogPreviewImages(dom.window.document, dom.window.location);
+  assert.equal(image.src, 'https://example.test/thumb.jpg');
+  dom.window.close();
 });

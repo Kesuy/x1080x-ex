@@ -1,3 +1,4 @@
+import { stopAutomaticRequests, restrictionError } from './request-manager.js';
 // Keep background-tab challenge detection separate from the batch opener.
 // This reports a challenge; it never tries to solve or bypass Cloudflare.
 export const BATCH_CF_SESSION_KEY = 'x1080x-ex:batch-cf-session-v1';
@@ -41,6 +42,7 @@ export function reportBatchCloudflareChallenge(
 ) {
   if (typeof read !== 'function' || typeof write !== 'function'
     || !isCloudflareChallengePage(document)) return false;
+  stopAutomaticRequests(pageUrl, restrictionError(403));
   const session = read(BATCH_CF_SESSION_KEY, null);
   if (!session || !session.id || !Array.isArray(session.urls)
     || !Number.isFinite(session.updatedAt)
