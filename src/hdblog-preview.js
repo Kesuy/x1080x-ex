@@ -1,4 +1,4 @@
-import { mapSequential } from './request-manager.js';
+import { mapSequential, isJavclubRequestUrl, isAutomaticRequestAllowed } from './request-manager.js';
 import { isPixhostRemovedPlaceholder } from './preview-image-health.js';
 import { isPixhostShowUrl, resolvePixhostShowUrl } from './pixhost.js';
 import { isHdblogPreviewExpansionEnabled } from './hdblog-article.js';
@@ -31,6 +31,13 @@ function absoluteHttpUrl(document, value) {
   }
 }
 
+function isUnresolvedRefer(document, anchor) {
+  const url = absoluteHttpUrl(document, anchor?.getAttribute('href'));
+  return url && isJavclubRequestUrl(url) && /^\/refer\//i.test(new URL(url).pathname);
+}
+function canLoadPreviewUrl(url, externalOnly) {
+  return Boolean(url) && (!externalOnly || !isJavclubRequestUrl(url)) && isAutomaticRequestAllowed(url);
+}
 function pixhostShowHref(document, anchor) {
   const href = absoluteHttpUrl(document, anchor?.getAttribute('href'));
   return href && isPixhostShowUrl(href, document.baseURI) ? href : '';
@@ -38,7 +45,7 @@ function pixhostShowHref(document, anchor) {
 
 function directImageHref(document, anchor) {
   const href = absoluteHttpUrl(document, anchor?.getAttribute('href'));
-  if (!href || isPixhostShowUrl(href, document.baseURI)) return '';
+  if (!href || isUnresolvedRefer(document, anchor) || isPixhostShowUrl(href, document.baseURI)) return '';
   try {
     return IMAGE_EXTENSION_PATTERN.test(new URL(href).pathname) ? href : '';
   } catch {
@@ -99,7 +106,7 @@ function previewThumbnailUrl(document, image) {
 
 function bestPreviewImageUrl(document, image) {
   const anchor = image.closest('a[href]');
-  if (pixhostShowHref(document, anchor)) return '';
+  if (pixhostShowHref(document, anchor) || isUnresolvedRefer(document, anchor)) return '';
 
   const rawCandidates = [
     directImageHref(document, anchor),
@@ -229,14 +236,14 @@ function styleViewportBleed(element) {
 }
 
 function styleExpandedImage(image, fullUrl) {
-  if (!fullUrl || image.dataset.x1080xPreviewFailedUrl === fullUrl || image.dataset.x1080xPreviewState === 'loading') return false;
+  if (!fullUrl || !isAutomaticRequestAllowed(fullUrl) || image.dataset.x1080xPreviewFailedUrl === fullUrl || image.dataset.x1080xPreviewState === 'loading') return false;
   if (image.dataset.x1080xPreviewLarge === '1' && image.src === fullUrl) {
     makePreviewGestureFriendly(image);
     return false;
   }
 
   // Layout markers are not proof that the network image loaded.
-  const original = new Map(['src', 'srcset', 'sizes', 'data-original', 'data-lazy-src', 'data-src', 'data-srcset', 'data-lazy-srcset'].map(key => [key, image.getAttribute(key)]));
+  const original = new Map(['src', 'srcset', 'sizes', 'width', 'height', 'loading', 'data-original', 'data-lazy-src', 'data-src', 'data-srcset', 'data-lazy-srcset'].map(key => [key, image.getAttribute(key)]));
   image.dataset.x1080xPreviewState = 'loading';
   const finish = (ok) => {
     if (image.dataset.x1080xPreviewState !== 'loading') return;
@@ -259,7 +266,9 @@ function styleExpandedImage(image, fullUrl) {
     'srcset', 'sizes', 'width', 'height',
     'data-original', 'data-lazy-src', 'data-src', 'data-srcset', 'data-lazy-srcset',
   ].forEach((attribute) => image.removeAttribute(attribute));
-  image.loading = 'lazy';
+  // Known external image URLs do not require a JavClub request. Eager loading
+  // also avoids unloaded zero-height lazy images in background tabs.
+  image.loading = isJavclubRequestUrl(fullUrl) ? 'lazy' : 'eager';
   image.src = fullUrl;
   image.decoding = 'async';
   image.dataset.x1080xPreviewLarge = '1';
@@ -307,7 +316,7 @@ function previewRange(document, locationObject) {
   return { content, marker, boundary: findBoundary(content, marker) };
 }
 
-export function expandHdblogPreviewImages(document, locationObject = document?.location) {
+export function expandHdblogPreviewImages(document, locationObject = document?.location, { externalOnly = false } = {}) {
   const range = previewRange(document, locationObject);
   if (!range) return 0;
   const { content, marker, boundary } = range;
@@ -319,7 +328,7 @@ export function expandHdblogPreviewImages(document, locationObject = document?.l
     .forEach((anchor) => {
       if (pixhostShowHref(document, anchor)) return;
       const fullUrl = directImageHref(document, anchor);
-      if (!fullUrl) return;
+      if (!fullUrl || !canLoadPreviewUrl(wordpressOriginalUrl(document, fullUrl) || fullUrl, externalOnly)) return;
       let image = anchor.querySelector('img');
       if (!image) {
         image = document.createElement('img');
@@ -335,7 +344,16 @@ export function expandHdblogPreviewImages(document, locationObject = document?.l
   [...content.querySelectorAll('img')]
     .filter((image) => inPreviewRange(marker, boundary, image) && !handled.has(image))
     .forEach((image) => {
-      if (styleExpandedImage(image, bestPreviewImageUrl(document, image))) expanded += 1;
+      const anchor = image.closest('a[href]');
+      if (isUnresolvedRefer(document, anchor)) {
+        // Keep the site-provided link intact. Only request a thumbnail URL
+        // already supplied by the page, never infer a protected destination.
+        const thumbnail = previewThumbnailUrl(document, image);
+        if (thumbnail && !isJavclubRequestUrl(thumbnail) && canLoadPreviewUrl(thumbnail, true)) image.loading = 'eager';
+        return;
+      }
+      const url = bestPreviewImageUrl(document, image);
+      if (canLoadPreviewUrl(url, externalOnly) && styleExpandedImage(image, url)) expanded += 1;
     });
 
   return expanded;
@@ -344,7 +362,8 @@ export function expandHdblogPreviewImages(document, locationObject = document?.l
 export async function expandHdblogPixhostPreviewImages(
   document,
   locationObject = document?.location,
-  gmRequest = globalThis.GM_xmlhttpRequest
+  gmRequest = globalThis.GM_xmlhttpRequest,
+  { externalOnly = false } = {}
 ) {
   const range = previewRange(document, locationObject);
   if (!range) return 0;
@@ -352,16 +371,17 @@ export async function expandHdblogPixhostPreviewImages(
   const anchors = [...content.querySelectorAll('a[href]')]
     .filter((anchor) => inPreviewRange(marker, boundary, anchor))
     .map((anchor) => ({ anchor, showUrl: pixhostShowHref(document, anchor) }))
-    .filter(({ showUrl }) => showUrl);
+    .filter(({ showUrl }) => canLoadPreviewUrl(showUrl, externalOnly));
 
   const { timeoutMs, retryCount } = getJavclubPreviewLoadingSettings();
   const results = await mapSequential(anchors, async ({ anchor, showUrl }) => {
+    if (!isHdblogPreviewExpansionEnabled() || !canLoadPreviewUrl(showUrl, externalOnly)) return false;
     let image = anchor.querySelector('img');
     const thumbnailUrl = previewThumbnailUrl(document, image);
     const fullUrl = await resolvePixhostShowUrl(
       document, showUrl, thumbnailUrl, gmRequest, timeoutMs, retryCount
     );
-    if (!fullUrl) return false;
+    if (!isHdblogPreviewExpansionEnabled() || !canLoadPreviewUrl(fullUrl, externalOnly)) return false;
     if (!image) {
       image = document.createElement('img');
       image.alt = normalizeText(anchor.textContent) || 'Preview';
@@ -373,8 +393,8 @@ export async function expandHdblogPixhostPreviewImages(
   return results.filter(Boolean).length;
 }
 
-export function installHdblogPreviewImages(document = globalThis.document, locationObject = globalThis.location) {
+export function installHdblogPreviewImages(document = globalThis.document, locationObject = globalThis.location, options = {}, gmRequest = globalThis.GM_xmlhttpRequest) {
   if (!document || !isHdblogHost(locationObject) || !isHdblogPreviewExpansionEnabled()) return;
-  expandHdblogPreviewImages(document, locationObject);
-  return expandHdblogPixhostPreviewImages(document, locationObject);
+  expandHdblogPreviewImages(document, locationObject, options);
+  return expandHdblogPixhostPreviewImages(document, locationObject, gmRequest, options);
 }

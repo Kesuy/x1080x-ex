@@ -208,19 +208,44 @@ test('JavClub 関連作品 YARPP 推荐区不属于 Preview，缩略图和链接
   dom.window.close();
 });
 
-test('后台标签页不自动展开，前台切换后仅初始化一次', async () => {
+test('后台标签页外站图片自动展开，站内图片切换前台后才展开', async () => {
   const dom = new JSDOM('<main><article class="entry"><div class="entry-content"><p>Preview:</p><a href="https://example.test/full.jpg"><img src="https://example.test/thumb.jpg"></a></div></article></main>', {url:'https://javclub.me/123.html'});
   const restore = installDomGlobals(dom.window);
   try {
     let visibility = 'hidden';
     Object.defineProperty(dom.window.document, 'visibilityState', { configurable: true, get: () => visibility });
     const image = dom.window.document.querySelector('img');
-    installJavclubPreviewController(dom.window.document, dom.window.location);
-    installJavclubPreviewController(dom.window.document, dom.window.location);
-    assert.equal(image.src, 'https://example.test/thumb.jpg');
+    const same = dom.window.document.createElement('a');
+    same.href = 'https://javclub.me/local-full.jpg';
+    same.innerHTML = '<img src="/local-thumb.jpg">';
+    image.parentElement.after(same);
+    await installJavclubPreviewController(dom.window.document, dom.window.location);
+    await installJavclubPreviewController(dom.window.document, dom.window.location);
+    assert.equal(image.src, 'https://example.test/full.jpg');
+    assert.equal(image.loading, 'eager');
+    assert.equal(same.querySelector('img').src, 'https://javclub.me/local-thumb.jpg');
     visibility = 'visible';
     dom.window.document.dispatchEvent(new dom.window.Event('visibilitychange'));
     await new Promise(resolve => setTimeout(resolve, 0));
     assert.equal(image.src, 'https://example.test/full.jpg');
+    assert.equal(same.querySelector('img').src, 'https://javclub.me/local-full.jpg');
+  } finally { restore(); dom.window.close(); }
+});
+
+test('JavClub pause leaves local refer untouched while explicit external images still load', async () => {
+  const dom = new JSDOM('<article class="entry"><div class="entry-content"><p>Preview:</p><a id="external" href="https://cdn.example.test/full.jpg"><img src="https://cdn.example.test/thumb.jpg"></a><a id="local" href="/refer/example.jpg"><img src="https://cdn.example.test/thumbnail.jpg"></a><a id="localImage" href="/same.jpg"><img src="/small.jpg"></a></div></article>', {url:'https://javclub.me/456.html', pretendToBeVisual:true});
+  const restore = installDomGlobals(dom.window);
+  try {
+    globalThis.GM_getValue = (key, fallback) => key === 'x1080x-ex:automatic-request-stop:javclub' ? {status:429,until:Date.now()+60000} : fallback;
+    let requests = 0;
+    globalThis.GM_xmlhttpRequest = () => { requests++; };
+    await installJavclubPreviewController(dom.window.document, dom.window.location);
+    const doc = dom.window.document;
+    assert.equal(doc.querySelector('#external img').src, 'https://cdn.example.test/full.jpg');
+    assert.equal(doc.querySelector('#external img').loading, 'eager');
+    assert.equal(doc.querySelector('#local').href, 'https://javclub.me/refer/example.jpg');
+    assert.equal(doc.querySelector('#local img').src, 'https://cdn.example.test/thumbnail.jpg');
+    assert.equal(doc.querySelector('#localImage img').src, 'https://javclub.me/small.jpg');
+    assert.equal(requests, 0);
   } finally { restore(); dom.window.close(); }
 });

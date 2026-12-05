@@ -11,6 +11,13 @@ function scope(url) {
     return host;
   } catch { return ''; }
 }
+export function isJavclubRequestUrl(url) {
+  return scope(url) === 'javclub';
+}
+export function isAutomaticRequestAllowed(url) {
+  try { assertAutomaticRequestAllowed(url); return true; }
+  catch (error) { if (error?.restricted) return false; throw error; }
+}
 function header(headers, name) {
   if (typeof headers?.get === 'function') return headers.get(name) || '';
   const line = String(headers || '').split(/\r?\n/).find(v => v.slice(0, v.indexOf(':')).trim().toLowerCase() === name);
