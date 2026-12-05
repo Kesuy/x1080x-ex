@@ -1,3 +1,5 @@
+import { mapSequential } from './request-manager.js';
+import { isPixhostRemovedPlaceholder } from './preview-image-health.js';
 import { isPixhostShowUrl, resolvePixhostShowUrl } from './pixhost.js';
 import { isHdblogPreviewExpansionEnabled } from './hdblog-article.js';
 import { getJavclubPreviewLoadingSettings } from './javclub-preview-loading.js';
@@ -227,18 +229,38 @@ function styleViewportBleed(element) {
 }
 
 function styleExpandedImage(image, fullUrl) {
-  if (!fullUrl) return false;
+  if (!fullUrl || image.dataset.x1080xPreviewFailedUrl === fullUrl || image.dataset.x1080xPreviewState === 'loading') return false;
   if (image.dataset.x1080xPreviewLarge === '1' && image.src === fullUrl) {
     makePreviewGestureFriendly(image);
     return false;
   }
 
-  image.src = fullUrl;
+  // Layout markers are not proof that the network image loaded.
+  const original = new Map(['src', 'srcset', 'sizes', 'data-original', 'data-lazy-src', 'data-src', 'data-srcset', 'data-lazy-srcset'].map(key => [key, image.getAttribute(key)]));
+  image.dataset.x1080xPreviewState = 'loading';
+  const finish = (ok) => {
+    if (image.dataset.x1080xPreviewState !== 'loading') return;
+    image.removeEventListener('load', loaded);
+    image.removeEventListener('error', failed);
+    image.dataset.x1080xPreviewState = ok ? 'loaded' : 'error';
+    if (!ok) {
+      image.dataset.x1080xPreviewFailedUrl = fullUrl;
+      for (const [key, value] of original) {
+        if (value === null) image.removeAttribute(key); else image.setAttribute(key, value);
+      }
+      image.title = '原图未加载，已保留原始图片；请检查网络或网站限制。';
+    }
+  };
+  const loaded = () => finish(image.naturalWidth > 0 && image.naturalHeight > 0 && !isPixhostRemovedPlaceholder(fullUrl, image.naturalWidth, image.naturalHeight));
+  const failed = () => finish(false);
+  image.addEventListener('load', loaded);
+  image.addEventListener('error', failed);
   [
     'srcset', 'sizes', 'width', 'height',
     'data-original', 'data-lazy-src', 'data-src', 'data-srcset', 'data-lazy-srcset',
   ].forEach((attribute) => image.removeAttribute(attribute));
-  image.loading = 'eager';
+  image.loading = 'lazy';
+  image.src = fullUrl;
   image.decoding = 'async';
   image.dataset.x1080xPreviewLarge = '1';
   image.dataset.x1080xPreviewExpanded = '1';
@@ -272,6 +294,7 @@ function styleExpandedImage(image, fullUrl) {
     image.style.setProperty('margin', '14px 0', 'important');
   }
   makePreviewGestureFriendly(image);
+  if (image.complete && image.naturalWidth > 0) loaded();
   return true;
 }
 
@@ -332,7 +355,7 @@ export async function expandHdblogPixhostPreviewImages(
     .filter(({ showUrl }) => showUrl);
 
   const { timeoutMs, retryCount } = getJavclubPreviewLoadingSettings();
-  const results = await Promise.all(anchors.map(async ({ anchor, showUrl }) => {
+  const results = await mapSequential(anchors, async ({ anchor, showUrl }) => {
     let image = anchor.querySelector('img');
     const thumbnailUrl = previewThumbnailUrl(document, image);
     const fullUrl = await resolvePixhostShowUrl(
@@ -345,21 +368,13 @@ export async function expandHdblogPixhostPreviewImages(
       anchor.replaceChildren(image);
     }
     return styleExpandedImage(image, fullUrl);
-  }));
+  });
 
   return results.filter(Boolean).length;
 }
 
 export function installHdblogPreviewImages(document = globalThis.document, locationObject = globalThis.location) {
   if (!document || !isHdblogHost(locationObject) || !isHdblogPreviewExpansionEnabled()) return;
-  const run = () => {
-    if (!isHdblogPreviewExpansionEnabled()) return;
-    expandHdblogPreviewImages(document, locationObject);
-    void expandHdblogPixhostPreviewImages(document, locationObject);
-  };
-  run();
-  const view = document.defaultView;
-  if (!view) return;
-  view.setTimeout(run, 400);
-  view.setTimeout(run, 1400);
+  expandHdblogPreviewImages(document, locationObject);
+  return expandHdblogPixhostPreviewImages(document, locationObject);
 }

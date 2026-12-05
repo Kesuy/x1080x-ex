@@ -1,3 +1,4 @@
+import { assertAutomaticRequestAllowed, checkAutomaticResponse } from './request-manager.js';
 import { isHdblogImagePageHost } from './hdblog-image-hosts.js';
 import { retryJavclubPreviewRequest } from './javclub-preview-loading.js';
 
@@ -128,6 +129,7 @@ function requestPixhostPage(showUrl, gmRequest, referer, timeout = REQUEST_TIMEO
       reject(new Error('当前 userscript 管理器不支持 GM_xmlhttpRequest'));
       return;
     }
+    try { assertAutomaticRequestAllowed(showUrl); } catch (error) { reject(error); return; }
     gmRequest({
       method: 'GET',
       url: showUrl,
@@ -138,6 +140,7 @@ function requestPixhostPage(showUrl, gmRequest, referer, timeout = REQUEST_TIMEO
         ...(referer ? { Referer: referer } : {}),
       },
       onload(response) {
+        try { checkAutomaticResponse(showUrl, response); } catch (error) { reject(error); return; }
         if (response.status < 200 || response.status >= 300) {
           const error = new Error(`图床页面请求失败（HTTP ${response.status || 0}）`);
           error.status = response.status || 0;
@@ -180,7 +183,7 @@ export function resolvePixhostShowUrl(
     .catch((error) => {
       // Do not cache a transient failure: a later attempt should be allowed to
       // re-request the Pixhost page rather than reuse a stale fallback result.
-      if (error?.status === 404 || error?.status === 410) return '';
+      if (error?.restricted || error?.status === 404 || error?.status === 410) return '';
       resolutionCache.delete(absoluteShowUrl);
       return fallback;
     });

@@ -1,3 +1,4 @@
+import { assertAutomaticRequestAllowed, checkAutomaticResponse, mapSequential } from './request-manager.js';
 import {
   expandHdblogPreviewImages,
   expandHdblogPixhostPreviewImages,
@@ -96,6 +97,7 @@ function requestReferTarget(document, referUrl, gmRequest, referer, timeoutMs = 
       return;
     }
 
+    try { assertAutomaticRequestAllowed(referUrl); } catch (error) { reject(error); return; }
     gmRequest({
       method: 'GET',
       url: referUrl,
@@ -106,6 +108,7 @@ function requestReferTarget(document, referUrl, gmRequest, referer, timeoutMs = 
         ...(referer ? { Referer: referer } : {}),
       },
       onload(response) {
+        try { checkAutomaticResponse(referUrl, response); } catch (error) { reject(error); return; }
         if (response.status >= 400 || response.status === 0) {
           reject(Object.assign(
             new Error(`JavClub refer 请求失败（HTTP ${response.status || 0}）`),
@@ -144,7 +147,8 @@ export function resolveHdblogReferUrl(
       document, absoluteReferUrl, gmRequest, document?.location?.href, timeoutMs
     ),
     retryCount
-  ).catch(() => {
+  ).catch((error) => {
+    if (error?.restricted || error?.status === 404 || error?.status === 410) return '';
     resolutionCache.delete(absoluteReferUrl);
     return '';
   });
@@ -226,16 +230,17 @@ export async function resolveHdblogPreviewReferLinks(
   if (!anchors.length) return 0;
 
   const { timeoutMs, retryCount } = getJavclubPreviewLoadingSettings();
-  const results = await Promise.all(anchors.map(async ({ anchor, referUrl }) => {
+  const results = await mapSequential(anchors, async ({ anchor, referUrl }) => {
     const target = await resolveHdblogReferUrl(document, referUrl, gmRequest, timeoutMs, retryCount);
     if (!target) return false;
     anchor.dataset.x1080xHdblogReferUrl = referUrl;
     anchor.href = target;
     return true;
-  }));
+  });
 
   const resolved = results.filter(Boolean).length;
   if (resolved) {
+    try { assertAutomaticRequestAllowed(locationObject.href); } catch { return resolved; }
     expandHdblogPreviewImages(document, locationObject);
     await expandHdblogPixhostPreviewImages(document, locationObject, gmRequest);
   }
@@ -248,13 +253,5 @@ export function installHdblogReferResolver(
   gmRequest = globalThis.GM_xmlhttpRequest
 ) {
   if (!document || !isHdblogHostname(locationObject?.hostname) || !isHdblogPreviewExpansionEnabled()) return;
-  const run = () => {
-    if (!isHdblogPreviewExpansionEnabled()) return;
-    void resolveHdblogPreviewReferLinks(document, locationObject, gmRequest);
-  };
-  run();
-  const view = document.defaultView;
-  if (!view) return;
-  view.setTimeout(run, 500);
-  view.setTimeout(run, 1500);
+  return resolveHdblogPreviewReferLinks(document, locationObject, gmRequest);
 }
