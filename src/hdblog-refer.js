@@ -240,6 +240,7 @@ export async function resolveHdblogPreviewReferLinks(
 
   const resolved = results.filter(Boolean).length;
   if (resolved) {
+    try { assertAutomaticRequestAllowed(locationObject.href); } catch { return resolved; }
     expandHdblogPreviewImages(document, locationObject);
     await expandHdblogPixhostPreviewImages(document, locationObject, gmRequest);
   }
