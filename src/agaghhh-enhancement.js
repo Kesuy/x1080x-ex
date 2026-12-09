@@ -6,6 +6,13 @@ import { copyCodeWithButtonFeedback } from './clipboard.js';
 import { isX1080xPreviewEnabled, setX1080xPreviewEnabled } from './preview-visibility.js';
 import { placeModernResourceActionButton } from './modern-header-actions.js';
 import {
+  FC2_ACTRESS_SOURCES,
+  FC2_ATTACHMENT_ACTRESS_KEY,
+  fc2AttachmentWorkId,
+  isFc2AttachmentActressEnabled,
+  normalizeFc2Cookie,
+} from './fc2-attachment-actress.js';
+import {
   hdblogSearchCodeForThreadCode,
   installAgaghhhHdblogPreview,
   HDBLOG_PREVIEW_TIMEOUT_KEY,
@@ -785,6 +792,7 @@ function bindRealActressDownload(document, gmRequest) {
 
     const code = threadCode(document);
     if (!code || getResolvedThreadActress(document, code)) return;
+    if (fc2AttachmentWorkId(code) && isFc2AttachmentActressEnabled()) return;
 
     event.preventDefault();
     event.stopImmediatePropagation();
@@ -955,6 +963,15 @@ export function openX1080xSettingsPanel(document = globalThis.document, { embedd
         <input data-setting="real-actress" type="checkbox" style="margin-top:3px">
         <span><strong>查真实演员信息</strong><small style="display:block;margin-top:2px;color:#666">仅当帖子“出演者”为空且启用了下载增强时，通过 av-wiki 查询演员并追加到附件文件名。</small></span>
       </label>
+      <div style="margin:13px 0">
+        <label style="display:flex;align-items:flex-start;gap:9px">
+          <input data-setting="fc2-attachment-actress" type="checkbox" style="margin-top:3px">
+          <span><strong>FC2 附件文件名加演员</strong><small style="display:block;margin-top:2px;color:#666">需启用下载增强。点击下载资源时先查 FC2DB，再查 FC2CMADB，为脚本保存的 .torrent 和 .rar 加上 [演员名] 或 [未知演员]。</small></span>
+        </label>
+        <div data-fc2-cookie-fields style="margin:10px 0 0 24px">
+          <small style="display:block;color:#666">Cookie 可选。登录对应网站后，可复制作品页请求的 Cookie 值（name=value; name2=value2）。每组 Cookie 只用于对应网站。</small>
+        </div>
+      </div>
     </div>
     <div style="display:flex;justify-content:flex-end;gap:10px">
       <button type="button" data-action="cancel" style="padding:7px 14px">取消</button>
@@ -1010,7 +1027,8 @@ export function openX1080xSettingsPanel(document = globalThis.document, { embedd
       "hdblog-preview-timeout",
       "hdblog-preview-retries",
       "javfree-preview-fallback",
-      "real-actress"
+      "real-actress",
+      "fc2-attachment-actress"
     ]
   }
 ]);
@@ -1038,6 +1056,38 @@ export function openX1080xSettingsPanel(document = globalThis.document, { embedd
   const previewResetButton = panel.querySelector('[data-action="reset-hdblog-preview-settings"]');
   const javfreePreviewInput = panel.querySelector('[data-setting="javfree-preview-fallback"]');
   const actressInput = panel.querySelector('[data-setting="real-actress"]');
+  const fc2ActressInput = panel.querySelector('[data-setting="fc2-attachment-actress"]');
+  const fc2CookieFields = panel.querySelector('[data-fc2-cookie-fields]');
+  const fc2Cookies = FC2_ACTRESS_SOURCES.map(({ host, cookieKey }) => {
+    const row = document.createElement('div');
+    row.style.cssText = 'display:flex;align-items:end;gap:8px;margin-top:8px';
+    const label = document.createElement('label');
+    label.style.cssText = 'flex:1;min-width:0';
+    label.textContent = host + ' Cookie';
+    const input = document.createElement('input');
+    input.type = 'password';
+    input.autocomplete = 'off';
+    input.dataset.setting = host.replace(/\..*$/, '') + '-cookie';
+    input.style.cssText = 'display:block;width:100%;box-sizing:border-box;padding:6px 8px;border:1px solid #bbb;border-radius:6px';
+    const stored = typeof GM_getValue === 'function' && Boolean(GM_getValue(cookieKey, ''));
+    input.placeholder = stored ? '已保存，输入可替换' : '可留空';
+    const clear = document.createElement('button');
+    clear.type = 'button';
+    clear.dataset.action = 'reset-fc2-cookie';
+    clear.textContent = '清除';
+    clear.setAttribute('aria-label', '清除 ' + host + ' Cookie');
+    clear.style.cssText = 'padding:6px 10px';
+    const field = { cookieKey, input, clear, cleared: false };
+    clear.addEventListener('click', () => {
+      field.cleared = true;
+      input.value = '';
+      input.placeholder = '保存后清除';
+    });
+    label.append(input);
+    row.append(label, clear);
+    fc2CookieFields.append(row);
+    return field;
+  });
   batchInput.checked = isAgaghhhBatchOpenEnabled();
   const batchInterval = getAgaghhhBatchOpenInterval();
   batchIntervalMinInput.value = String(batchInterval.delayMin / 1000);
@@ -1060,6 +1110,7 @@ export function openX1080xSettingsPanel(document = globalThis.document, { embedd
   previewRetriesInput.value = String(previewLoading.retryCount);
   javfreePreviewInput.checked = isAgaghhhJavfreePreviewFallbackEnabled();
   actressInput.checked = isAgaghhhRealActressEnabled();
+  fc2ActressInput.checked = isFc2AttachmentActressEnabled();
 
   const syncBatchIntervalFields = () => {
     const disabled = !batchInput.checked;
@@ -1078,6 +1129,10 @@ export function openX1080xSettingsPanel(document = globalThis.document, { embedd
   };
   const syncDownloadGuardField = () => {
     downloadGuardInput.disabled = !downloadInput.checked;
+    fc2ActressInput.disabled = !downloadInput.checked;
+    for (const { input, clear } of fc2Cookies) {
+      input.disabled = clear.disabled = !downloadInput.checked || !fc2ActressInput.checked;
+    }
   };
   const syncPreviewFallbackFields = () => {
     const disabled = !previewInput.checked;
@@ -1100,6 +1155,7 @@ export function openX1080xSettingsPanel(document = globalThis.document, { embedd
   });
   batchHistoryInput.addEventListener('change', syncBatchHistoryFields);
   downloadInput.addEventListener('change', syncDownloadGuardField);
+  fc2ActressInput.addEventListener('change', syncDownloadGuardField);
   previewInput.addEventListener('change', syncPreviewFallbackFields);
   previewResetButton.addEventListener('click', () => {
     previewTimeoutInput.value = String(DEFAULT_HDBLOG_PREVIEW_TIMEOUT_MS / 1000);
@@ -1183,6 +1239,11 @@ export function openX1080xSettingsPanel(document = globalThis.document, { embedd
       GM_setValue(HDBLOG_PREVIEW_RETRIES_KEY, previewRetries);
       GM_setValue(AGAGHHH_JAVFREE_PREVIEW_FALLBACK_ENABLED_KEY, javfreePreviewInput.checked);
       GM_setValue(AGAGHHH_REAL_ACTRESS_ENABLED_KEY, actressInput.checked);
+      GM_setValue(FC2_ATTACHMENT_ACTRESS_KEY, fc2ActressInput.checked);
+      for (const { cookieKey, input, cleared } of fc2Cookies) {
+        const cookie = normalizeFc2Cookie(input.value);
+        if (cookie || cleared) GM_setValue(cookieKey, cookie);
+      }
     }
     closeX1080xSettingsPanel(document);
     const view = document.defaultView;

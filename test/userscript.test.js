@@ -782,6 +782,68 @@ function integratedTorrentFixture() {
   return { hash, torrentBytes };
 }
 
+test('FC2 one-click download uses one performer lookup for RAR and magnet torrents on both x1080x domains', async () => {
+  const { hash, torrentBytes } = integratedTorrentFixture();
+  const magnet = `magnet:?xt=urn:btih:${hash}&dn=FC2-PPV-4960963`;
+  const title = 'FC2-PPV-4960963 [BT](FC2) 示例标题';
+  for (const modern of [false, true]) {
+    const html = modern ? `
+      <header class="thread-header"><h1>${title}</h1></header>
+      <article id="first-post">
+        <div class="post-content"><div class="post-text">${magnet}</div></div>
+        <section class="attachments-section"><article class="attachment" data-slot-id="slotTest">
+          <span class="file-name" title="sample.rar">sample.rar</span>
+          <div class="file-get"><button type="button">站内下载</button></div>
+        </article></section>
+      </article>` : `
+      <h1 class="ts"><span id="thread_subject">${title}</span></h1>
+      <div id="postlist"><div id="post_1"><div id="postmessage_1">${magnet}</div>
+        <div class="pattl"><a href="attachment.php?aid=encoded">sample.rar</a></div>
+      </div></div>`;
+    const dom = new JSDOM(html, { url: modern
+      ? 'https://1080xin.com/resources/7OvLVLtpZ0qy7wEUHSsi7D'
+      : 'https://agaghhh.cc/forum.php?mod=viewthread&tid=1057382' });
+    const restore = installDomGlobals(dom.window);
+    const saved = [];
+    const lookups = [];
+    globalThis.GM_getValue = (key, fallback) => {
+      if (key === 'x1080x-ex:fc2-attachment-actress-enabled') return true;
+      if (key === 'x1080x-ex:agaghhh-hdblog-preview-enabled') return false;
+      return fallback;
+    };
+    globalThis.GM_xmlhttpRequest = (details) => {
+      if (details.url.startsWith('https://fc2db.net/')) {
+        lookups.push(details.url);
+        return details.onload({ status: 200, responseText: '<main><h1>作品标题</h1><div><span>出演女優：</span><a href="/actress/1/">演员甲</a></div></main>' });
+      }
+      details.onload({ status: 200, response: torrentBytes.buffer });
+    };
+    if (modern) mockNativeAttachmentFetch(dom);
+    else dom.window.fetch = async url => ({
+      status: 200, url, headers: new Map([['content-type', 'application/vnd.rar']]),
+      blob: async () => new dom.window.Blob(['Rar!']),
+    });
+    dom.window.URL.createObjectURL = () => 'blob:fc2-attachment';
+    dom.window.URL.revokeObjectURL = () => {};
+    dom.window.HTMLAnchorElement.prototype.click = function click() {
+      if (this.download) saved.push(this.download);
+    };
+
+    try {
+      await import(`../src/userscript.js?fc2-attachment-${modern}=${Date.now()}`);
+      const button = dom.window.document.getElementById('x1080x-ex-download');
+      button.click();
+      await waitFor(() => !button.disabled, 'FC2 downloads should finish');
+      assert.deepEqual(lookups, ['https://fc2db.net/work/4960963/']);
+      assert.deepEqual(saved.sort(), ['FC2-4960963 示例标题[演员甲].rar', 'FC2-4960963 示例标题[演员甲].torrent']);
+    } finally {
+      dom.window.close();
+      await Promise.resolve();
+      restore();
+    }
+  }
+});
+
 test('内置种子下载按帖子标题保存且不修改原磁力脚本布局', async () => {
   const { hash, torrentBytes } = integratedTorrentFixture();
   const magnet = `magnet:?xt=urn:btih:${hash}&dn=FC2-PPV-4960963`;

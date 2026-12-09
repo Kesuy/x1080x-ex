@@ -5,6 +5,7 @@ import {
   openUnifiedSettingsCenter, installUnifiedSettingsMenu, SETTINGS_CENTER_SITES,
 } from '../src/settings-center.js';
 import { FC2CMADB_HDBLOG_SEARCH_ENABLED_KEY } from '../src/fc2cmadb.js';
+import { FC2_ACTRESS_SOURCES, FC2_ATTACHMENT_ACTRESS_KEY } from '../src/fc2-attachment-actress.js';
 import { HDBLOG_ARTICLE_LAYOUT_ENABLED_KEY } from '../src/hdblog-article.js';
 import { JAVCLUB_TOP_PAGINATION_ENABLED_KEY } from '../src/javclub-top-pagination.js';
 import { SHT_REPLY_PHRASE_KEY } from '../src/sehuatang.js';
@@ -110,6 +111,43 @@ test('JavClub top pagination has its own toggle in the centralized settings cent
     checkbox.checked = false;
     submit(dom.window.document, javclub);
     assert.equal(values.get(JAVCLUB_TOP_PAGINATION_ENABLED_KEY), false);
+  });
+  dom.window.close();
+});
+
+test('FC2 attachment naming is opt-in with separate cookies in the x1080x settings', () => {
+  const dom = new JSDOM('<body></body>', { url: 'https://example.org/' });
+  const [primary, secondary] = FC2_ACTRESS_SOURCES;
+  const values = new Map([[primary.cookieKey, 'sid=previous'], [FC2CMADB_HDBLOG_SEARCH_ENABLED_KEY, false]]);
+  withStore(values, () => {
+    const host = openUnifiedSettingsCenter(dom.window.document);
+    const form = formIn(host, 'x1080x');
+    const toggle = form.querySelector('[data-setting="fc2-attachment-actress"]');
+    const primaryInput = form.querySelector('[data-setting="fc2db-cookie"]');
+    const secondaryInput = form.querySelector('[data-setting="fc2cmadb-cookie"]');
+    const download = form.querySelector('[data-setting="download"]');
+    const change = input => input.dispatchEvent(new dom.window.Event('change', { bubbles: true }));
+    assert.equal(toggle.closest('[data-settings-section]').dataset.settingsSection, 'preview');
+    assert.equal(toggle.checked, false);
+    assert.equal(primaryInput.value, '');
+    assert.equal(primaryInput.disabled, true);
+    toggle.checked = true;
+    change(toggle);
+    assert.equal(primaryInput.disabled, false);
+    assert.equal(secondaryInput.type, 'password');
+    secondaryInput.value = 'Cookie: session=second; csrf=2';
+    submit(dom.window.document, form);
+    assert.equal(values.get(FC2_ATTACHMENT_ACTRESS_KEY), true);
+    assert.equal(values.get(primary.cookieKey), 'sid=previous');
+    assert.equal(values.get(secondary.cookieKey), 'session=second; csrf=2');
+    form.querySelector('[aria-label="清除 fc2db.net Cookie"]').click();
+    download.checked = false;
+    change(download);
+    assert.equal(toggle.disabled, true);
+    assert.equal(toggle.checked, true);
+    submit(dom.window.document, form);
+    assert.equal(values.get(primary.cookieKey), '');
+    assert.equal(values.get(FC2CMADB_HDBLOG_SEARCH_ENABLED_KEY), false);
   });
   dom.window.close();
 });
