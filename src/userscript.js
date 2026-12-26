@@ -8,7 +8,15 @@ import {
   getThreadHeadingText,
   isAllowedHost,
   parseDomainList,
+  parseThreadTitle,
 } from './core.js';
+import {
+  addFc2ActressSuffix,
+  fc2AttachmentWorkId,
+  isFc2AttachmentActressEnabled,
+  isFc2NamedAttachment,
+  lookupFc2AttachmentActresses,
+} from './fc2-attachment-actress.js';
 import { resolvePixhostShowUrl } from './pixhost.js';
 import { pendingAgaghhhHdblogPreview } from './agaghhh-hdblog-preview.js';
 import { isX1080xPreviewEnabled } from './preview-visibility.js';
@@ -1886,6 +1894,14 @@ async function downloadAll(button) {
 
   const jobs = buildDownloadJobs(document);
   const nativeFiles = collectModernNativeAttachments(document);
+  const fc2Id = isAgaghhhHost(location) && isFc2AttachmentActressEnabled()
+    ? fc2AttachmentWorkId(parseThreadTitle(getThreadHeadingText(document)).code) : '';
+  let actressLookup;
+  const nameAttachment = async (name) => {
+    if (!fc2Id || !isFc2NamedAttachment(name)) return name;
+    actressLookup ??= lookupFc2AttachmentActresses(fc2Id);
+    return addFc2ActressSuffix(name, await actressLookup);
+  };
   const totalTasks = jobs.length + nativeFiles.length;
   if (!totalTasks) {
     window.alert('主楼中没有找到附件、磁力链或可下载图片。');
@@ -1921,7 +1937,8 @@ async function downloadAll(button) {
           const result = await requestBlobWithPageFetch(attachment);
           if (/(?:application\/json|text\/html)/i.test(result.contentType)) throw new Error('网站返回了错误信息，未保存为附件');
           if (/\.zip$/i.test(attachment.name) && !/^PK(?:\x03\x04|\x05\x06|\x07\x08)/.test(await blobPrefix(result.blob))) throw new Error('网站响应不是有效 ZIP，未保存错误页');
-          recordSave(await saveDownloadBlob(result.blob, attachment.name, document, { browserDownload: true }));
+          const name = await nameAttachment(attachment.name);
+          recordSave(await saveDownloadBlob(result.blob, name, document, { browserDownload: true }));
           attachment.complete();
         }
       } catch (error) {
@@ -1937,7 +1954,8 @@ async function downloadAll(button) {
     });
     for (const job of jobs) {
       try {
-        const result = await download(job, { deferImageSave: job.kind === 'image' });
+        const name = job.kind === 'image' ? job.name : await nameAttachment(job.name);
+        const result = await download({ ...job, name }, { deferImageSave: job.kind === 'image' });
         if (result?.skipped) {
           skipped += 1;
         } else if (job.kind === 'image' && result?.blob) {

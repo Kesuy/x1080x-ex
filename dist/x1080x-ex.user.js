@@ -1,7 +1,7 @@
 // ==UserScript==
 // @name         【x1080x 增强】下载附件和主楼图片
 // @namespace    https://github.com/Kesuy/x1080x-ex
-// @version      1.10.63
+// @version      1.10.64
 // @description  一键下载主楼资源，增强 JavClub 预览与搜索，支持 98堂附件定位与下载、可配置短语快捷回复及可拖动浮动按钮
 // @author       Kesuy
 // @homepageURL  https://github.com/Kesuy/x1080x-ex
@@ -559,6 +559,148 @@
       job.pixhostThumbUrl = sourceImage.pixhostThumbUrl || job.url;
     }
     return jobs;
+  }
+
+  // src/fc2-attachment-actress.js
+  var FC2_ATTACHMENT_ACTRESS_KEY = "x1080x-ex:fc2-attachment-actress-enabled";
+  var FC2_ACTRESS_SOURCES = [
+    { host: "fc2db.net", path: (id) => `/work/${id}/`, cookieKey: "x1080x-ex:fc2db-cookie" },
+    { host: "fc2cmadb.com", path: (id) => `/articles/${id}`, cookieKey: "x1080x-ex:fc2cmadb-cookie" }
+  ];
+  var LOOKUP_TIMEOUT = 5e3;
+  var ATTACHMENT_EXTENSION = /\.(?:torrent|rar|zip)$/i;
+  var UNKNOWN_ACTRESS = "\u672A\u77E5\u6F14\u5458";
+  var OUTSIDE_WORK = 'nav, footer, aside, #rec-carousel, .rec-carousel, .rec-carousel__slide, #comments, .comments-area, .comment-list, .related, .related-works, .recommendations, [data-preview], .bg-card:has(> a[href*="/work/"])';
+  var ARTICLE_COMPONENT = "Articles/Show";
+  function isFc2AttachmentActressEnabled() {
+    return typeof GM_getValue === "function" && GM_getValue(FC2_ATTACHMENT_ACTRESS_KEY, false) === true;
+  }
+  function fc2AttachmentWorkId(code) {
+    return String(code || "").match(/^FC2-(\d+)$/i)?.[1] || "";
+  }
+  function isFc2NamedAttachment(name) {
+    return ATTACHMENT_EXTENSION.test(name);
+  }
+  function normalizeFc2Cookie(value) {
+    const cookie = typeof value === "string" ? value.trim().replace(/^cookie:\s*/i, "") : "";
+    return /[\u0000-\u001f\u007f]/.test(cookie) ? "" : cookie;
+  }
+  function cleanNames(values) {
+    return [...new Set(values.filter((value) => typeof value === "string").map((value) => value.trim().replace(/\s+/g, " ")).filter((value) => value && !/^(?:[-—?？]+|\d+|女優|女优|出演者|演员|未登録|未标注|無名|无名|不詳|不明|未知(?:演员|女優|女优)?|素人|anonymous|unknown|n\/a|none)$/i.test(value)).map((value) => sanitizeFilename(value.replace(/\[/g, "\uFF3B").replace(/\]/g, "\uFF3D"))).filter(Boolean))];
+  }
+  function addFc2ActressSuffix(name, names) {
+    const label = cleanNames(names).join("\u3001") || UNKNOWN_ACTRESS;
+    return name.replace(ATTACHMENT_EXTENSION, (extension) => {
+      const suffix = `[${label}]${extension}`;
+      return name.endsWith(suffix) ? extension : suffix;
+    });
+  }
+  function parseJson(text) {
+    try {
+      return JSON.parse(text);
+    } catch {
+      return null;
+    }
+  }
+  function requestWork(url, cookie, gmRequest2, headers = {}) {
+    const target = new URL(url);
+    return new Promise((resolve) => {
+      let request;
+      const finish = (body = "") => {
+        clearTimeout(timer);
+        resolve(body);
+      };
+      const timer = setTimeout(() => {
+        finish();
+        request?.abort?.();
+      }, LOOKUP_TIMEOUT);
+      try {
+        request = gmRequest2({
+          method: "GET",
+          url,
+          redirect: "error",
+          timeout: LOOKUP_TIMEOUT,
+          nocache: true,
+          ...cookie ? { cookie } : { anonymous: true },
+          headers: { Referer: url, ...headers },
+          onload: (response) => {
+            try {
+              const finalUrl = new URL(response.finalUrl || url);
+              const sameWork = finalUrl.origin === target.origin && finalUrl.pathname.replace(/\/$/, "") === target.pathname.replace(/\/$/, "");
+              finish(response.status >= 200 && response.status < 300 && sameWork ? response.responseText || "" : "");
+            } catch {
+              finish();
+            }
+          },
+          onerror: () => finish(),
+          onabort: () => finish(),
+          ontimeout: () => finish()
+        });
+      } catch {
+        finish();
+      }
+    });
+  }
+  function parseFc2dbNames(page, url, id) {
+    const canonical = page.querySelector('link[rel="canonical"]')?.getAttribute("href");
+    if (canonical && new URL(canonical, url).pathname.replace(/\/$/, "") !== `/work/${id}`) return [];
+    const detailGrid = [...page.querySelectorAll(".grid")].find((grid) => !grid.closest(OUTSIDE_WORK) && [...grid.querySelectorAll('a[href*="fc2.com/article/"]')].some((link) => {
+      const href = new URL(link.getAttribute("href"), url);
+      return href.hostname === "adult.contents.fc2.com" && href.pathname.replace(/\/$/, "") === `/article/${id}`;
+    }));
+    const heading = [...page.querySelectorAll("h2.text-xl.font-extrabold, h1")].find((element) => !element.closest(OUTSIDE_WORK));
+    const detail = heading?.closest("main, article, #content") || heading?.parentElement;
+    const origin = new URL(url).origin;
+    const scope = detailGrid || detail;
+    if (!scope) return [];
+    const performerRows = [...scope.querySelectorAll("span, dt, th")].filter((label) => /^(?:出演女優|女優|出演者|女优|演员)\s*[:：]?$/.test(label.textContent.trim())).map((label) => label.parentElement);
+    return cleanNames([...scope.querySelectorAll('a[href*="/actress/"]:not([rel~="ugc"])')].filter((link) => {
+      if (link.closest(OUTSIDE_WORK)) return false;
+      if ((!detailGrid || performerRows.length) && !performerRows.some((row) => row.contains(link))) return false;
+      const href = new URL(link.getAttribute("href"), url);
+      return href.origin === origin && /^\/actress\/\d+\/?$/.test(href.pathname);
+    }).map((link) => link.textContent));
+  }
+  function cmadbNames(props) {
+    return cleanNames(Array.isArray(props?.actresses) ? props.actresses.map((person) => person?.name) : []);
+  }
+  async function lookupCmadbNames(page, url, id, request) {
+    const article = [...page.querySelectorAll('script[type="application/json"], #app[data-page]')].map((node) => parseJson(node.tagName === "SCRIPT" ? node.textContent : node.getAttribute("data-page"))).find((data) => data?.component === ARTICLE_COMPONENT && String(data.props?.article?.video_id) === id);
+    if (!article) return [];
+    const names = cmadbNames(article.props);
+    if (names.length || typeof article.version !== "string" || !article.version) return names;
+    const payload = parseJson(await request(url, {
+      Accept: "text/html, application/xhtml+xml",
+      "X-Inertia": "true",
+      "X-Inertia-Version": article.version,
+      "X-Inertia-Partial-Component": ARTICLE_COMPONENT,
+      "X-Inertia-Partial-Data": "actresses"
+    }));
+    if (payload?.component !== ARTICLE_COMPONENT || payload.url?.replace(/\/$/, "") !== `/articles/${id}`) return [];
+    return cmadbNames(payload.props);
+  }
+  async function lookupFc2AttachmentActresses(id, {
+    document: document2 = globalThis.document,
+    gmRequest: gmRequest2 = globalThis.GM_xmlhttpRequest,
+    getValue = globalThis.GM_getValue
+  } = {}) {
+    if (!/^\d+$/.test(id) || typeof gmRequest2 !== "function" || !document2) return [];
+    for (const source of FC2_ACTRESS_SOURCES) {
+      try {
+        const url = `https://${source.host}${source.path(id)}`;
+        const cookie = normalizeFc2Cookie(getValue?.(source.cookieKey, ""));
+        const request = (target, headers) => requestWork(target, cookie, gmRequest2, headers);
+        const html = await request(url);
+        if (!html) continue;
+        const template = document2.createElement("template");
+        template.innerHTML = html;
+        const page = template.content;
+        const names = source.host === "fc2db.net" ? parseFc2dbNames(page, url, id) : await lookupCmadbNames(page, url, id, request);
+        if (names.length) return names;
+      } catch {
+      }
+    }
+    return [];
   }
 
   // src/settings-layout.js
@@ -8321,6 +8463,13 @@ ${failures.join("\n")}`);
     }
     const jobs = buildDownloadJobs(document);
     const nativeFiles = collectModernNativeAttachments(document);
+    const fc2Id = isAgaghhhHost(location) && isFc2AttachmentActressEnabled() ? fc2AttachmentWorkId(parseThreadTitle(getThreadHeadingText(document)).code) : "";
+    let actressLookup;
+    const nameAttachment = async (name) => {
+      if (!fc2Id || !isFc2NamedAttachment(name)) return name;
+      actressLookup ??= lookupFc2AttachmentActresses(fc2Id);
+      return addFc2ActressSuffix(name, await actressLookup);
+    };
     const totalTasks = jobs.length + nativeFiles.length;
     if (!totalTasks) {
       window.alert("\u4E3B\u697C\u4E2D\u6CA1\u6709\u627E\u5230\u9644\u4EF6\u3001\u78C1\u529B\u94FE\u6216\u53EF\u4E0B\u8F7D\u56FE\u7247\u3002");
@@ -8355,7 +8504,8 @@ ${failures.join("\n")}`);
             const result = await requestBlobWithPageFetch(attachment);
             if (/(?:application\/json|text\/html)/i.test(result.contentType)) throw new Error("\u7F51\u7AD9\u8FD4\u56DE\u4E86\u9519\u8BEF\u4FE1\u606F\uFF0C\u672A\u4FDD\u5B58\u4E3A\u9644\u4EF6");
             if (/\.zip$/i.test(attachment.name) && !/^PK(?:\x03\x04|\x05\x06|\x07\x08)/.test(await blobPrefix(result.blob))) throw new Error("\u7F51\u7AD9\u54CD\u5E94\u4E0D\u662F\u6709\u6548 ZIP\uFF0C\u672A\u4FDD\u5B58\u9519\u8BEF\u9875");
-            recordSave(await saveDownloadBlob(result.blob, attachment.name, document, { browserDownload: true }));
+            const name = await nameAttachment(attachment.name);
+            recordSave(await saveDownloadBlob(result.blob, name, document, { browserDownload: true }));
             attachment.complete();
           }
         } catch (error) {
@@ -8371,7 +8521,8 @@ ${failures.join("\n")}`);
       });
       for (const job of jobs) {
         try {
-          const result = await download(job, { deferImageSave: job.kind === "image" });
+          const name = job.kind === "image" ? job.name : await nameAttachment(job.name);
+          const result = await download({ ...job, name }, { deferImageSave: job.kind === "image" });
           if (result?.skipped) {
             skipped += 1;
           } else if (job.kind === "image" && result?.blob) {
@@ -9724,6 +9875,7 @@ ${title}`;
       if (!performer.found || performer.value) return;
       const code = threadCode2(document2);
       if (!code || getResolvedThreadActress(document2, code)) return;
+      if (fc2AttachmentWorkId(code) && isFc2AttachmentActressEnabled()) return;
       event.preventDefault();
       event.stopImmediatePropagation();
       const originalNodes = [...button.childNodes];
@@ -9891,6 +10043,15 @@ ${title}`;
         <input data-setting="real-actress" type="checkbox" style="margin-top:3px">
         <span><strong>\u67E5\u771F\u5B9E\u6F14\u5458\u4FE1\u606F</strong><small style="display:block;margin-top:2px;color:#666">\u4EC5\u5F53\u5E16\u5B50\u201C\u51FA\u6F14\u8005\u201D\u4E3A\u7A7A\u4E14\u542F\u7528\u4E86\u4E0B\u8F7D\u589E\u5F3A\u65F6\uFF0C\u901A\u8FC7 av-wiki \u67E5\u8BE2\u6F14\u5458\u5E76\u8FFD\u52A0\u5230\u9644\u4EF6\u6587\u4EF6\u540D\u3002</small></span>
       </label>
+      <div style="margin:13px 0">
+        <label style="display:flex;align-items:flex-start;gap:9px">
+          <input data-setting="fc2-attachment-actress" type="checkbox" style="margin-top:3px">
+          <span><strong>FC2 \u9644\u4EF6\u6587\u4EF6\u540D\u52A0\u6F14\u5458</strong><small style="display:block;margin-top:2px;color:#666">\u9700\u542F\u7528\u4E0B\u8F7D\u589E\u5F3A\u3002\u70B9\u51FB\u811A\u672C\u7684\u300C\u4E0B\u8F7D\u8D44\u6E90\u300D\u65F6\u5148\u67E5 FC2DB\uFF0C\u518D\u67E5 FC2CMADB\uFF0C\u4E3A .torrent\u3001.rar \u548C .zip \u52A0\u4E0A [\u6F14\u5458\u540D] \u6216 [\u672A\u77E5\u6F14\u5458]\u3002</small></span>
+        </label>
+        <div data-fc2-cookie-fields style="margin:10px 0 0 24px">
+          <small style="display:block;color:#666">Cookie \u53EF\u9009\u3002\u767B\u5F55\u5BF9\u5E94\u7F51\u7AD9\u540E\uFF0C\u53EF\u590D\u5236\u4F5C\u54C1\u9875\u8BF7\u6C42\u7684 Cookie \u503C\uFF08name=value; name2=value2\uFF09\u3002\u6BCF\u7EC4 Cookie \u53EA\u7528\u4E8E\u5BF9\u5E94\u7F51\u7AD9\u3002</small>
+        </div>
+      </div>
     </div>
     <div style="display:flex;justify-content:flex-end;gap:10px">
       <button type="button" data-action="cancel" style="padding:7px 14px">\u53D6\u6D88</button>
@@ -9945,7 +10106,8 @@ ${title}`;
           "hdblog-preview-timeout",
           "hdblog-preview-retries",
           "javfree-preview-fallback",
-          "real-actress"
+          "real-actress",
+          "fc2-attachment-actress"
         ]
       }
     ]);
@@ -9972,6 +10134,38 @@ ${title}`;
     const previewResetButton = panel.querySelector('[data-action="reset-hdblog-preview-settings"]');
     const javfreePreviewInput = panel.querySelector('[data-setting="javfree-preview-fallback"]');
     const actressInput = panel.querySelector('[data-setting="real-actress"]');
+    const fc2ActressInput = panel.querySelector('[data-setting="fc2-attachment-actress"]');
+    const fc2CookieFields = panel.querySelector("[data-fc2-cookie-fields]");
+    const fc2Cookies = FC2_ACTRESS_SOURCES.map(({ host: host2, cookieKey }) => {
+      const row = document2.createElement("div");
+      row.style.cssText = "display:flex;align-items:end;gap:8px;margin-top:8px";
+      const label = document2.createElement("label");
+      label.style.cssText = "flex:1;min-width:0";
+      label.textContent = host2 + " Cookie";
+      const input = document2.createElement("input");
+      input.type = "password";
+      input.autocomplete = "off";
+      input.dataset.setting = host2.replace(/\..*$/, "") + "-cookie";
+      input.style.cssText = "display:block;width:100%;box-sizing:border-box;padding:6px 8px;border:1px solid #bbb;border-radius:6px";
+      const stored = typeof GM_getValue === "function" && Boolean(GM_getValue(cookieKey, ""));
+      input.placeholder = stored ? "\u5DF2\u4FDD\u5B58\uFF0C\u8F93\u5165\u53EF\u66FF\u6362" : "\u53EF\u7559\u7A7A";
+      const clear = document2.createElement("button");
+      clear.type = "button";
+      clear.dataset.action = "reset-fc2-cookie";
+      clear.textContent = "\u6E05\u9664";
+      clear.setAttribute("aria-label", "\u6E05\u9664 " + host2 + " Cookie");
+      clear.style.cssText = "padding:6px 10px";
+      const field = { cookieKey, input, clear, cleared: false };
+      clear.addEventListener("click", () => {
+        field.cleared = true;
+        input.value = "";
+        input.placeholder = "\u4FDD\u5B58\u540E\u6E05\u9664";
+      });
+      label.append(input);
+      row.append(label, clear);
+      fc2CookieFields.append(row);
+      return field;
+    });
     batchInput.checked = isAgaghhhBatchOpenEnabled();
     const batchInterval = getAgaghhhBatchOpenInterval();
     batchIntervalMinInput.value = String(batchInterval.delayMin / 1e3);
@@ -9994,6 +10188,7 @@ ${title}`;
     previewRetriesInput.value = String(previewLoading.retryCount);
     javfreePreviewInput.checked = isAgaghhhJavfreePreviewFallbackEnabled();
     actressInput.checked = isAgaghhhRealActressEnabled();
+    fc2ActressInput.checked = isFc2AttachmentActressEnabled();
     const syncBatchIntervalFields = () => {
       const disabled = !batchInput.checked;
       batchIntervalMinInput.disabled = disabled;
@@ -10011,6 +10206,10 @@ ${title}`;
     };
     const syncDownloadGuardField = () => {
       downloadGuardInput.disabled = !downloadInput.checked;
+      fc2ActressInput.disabled = !downloadInput.checked;
+      for (const { input, clear } of fc2Cookies) {
+        input.disabled = clear.disabled = !downloadInput.checked || !fc2ActressInput.checked;
+      }
     };
     const syncPreviewFallbackFields = () => {
       const disabled = !previewInput.checked;
@@ -10033,6 +10232,7 @@ ${title}`;
     });
     batchHistoryInput.addEventListener("change", syncBatchHistoryFields);
     downloadInput.addEventListener("change", syncDownloadGuardField);
+    fc2ActressInput.addEventListener("change", syncDownloadGuardField);
     previewInput.addEventListener("change", syncPreviewFallbackFields);
     previewResetButton.addEventListener("click", () => {
       previewTimeoutInput.value = String(DEFAULT_HDBLOG_PREVIEW_TIMEOUT_MS / 1e3);
@@ -10101,6 +10301,11 @@ ${title}`;
         GM_setValue(HDBLOG_PREVIEW_RETRIES_KEY, previewRetries);
         GM_setValue(AGAGHHH_JAVFREE_PREVIEW_FALLBACK_ENABLED_KEY, javfreePreviewInput.checked);
         GM_setValue(AGAGHHH_REAL_ACTRESS_ENABLED_KEY, actressInput.checked);
+        GM_setValue(FC2_ATTACHMENT_ACTRESS_KEY, fc2ActressInput.checked);
+        for (const { cookieKey, input, cleared } of fc2Cookies) {
+          const cookie = normalizeFc2Cookie(input.value);
+          if (cookie || cleared) GM_setValue(cookieKey, cookie);
+        }
       }
       closeX1080xSettingsPanel(document2);
       const view = document2.defaultView;
