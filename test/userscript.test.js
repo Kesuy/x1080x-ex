@@ -782,18 +782,23 @@ function integratedTorrentFixture() {
   return { hash, torrentBytes };
 }
 
-test('FC2 one-click download uses one performer lookup for RAR and magnet torrents on both x1080x domains', async () => {
+test('FC2 one-click download shares one lookup across RAR, ZIP and magnet torrents on both x1080x domains', async () => {
   const { hash, torrentBytes } = integratedTorrentFixture();
   const magnet = `magnet:?xt=urn:btih:${hash}&dn=FC2-PPV-4960963`;
-  const title = 'FC2-PPV-4960963 [BT](FC2) 示例标题';
   for (const modern of [false, true]) {
+    const title = modern
+      ? '<span class="topic-tags"><a>其他</a></span>(HD1080P)(发布者)(fc4960963)示例标题'
+      : 'FC2-PPV-4960963 [BT](FC2) 示例标题';
     const html = modern ? `
       <header class="thread-header"><h1>${title}</h1></header>
       <article id="first-post">
         <div class="post-content"><div class="post-text">${magnet}</div></div>
         <section class="attachments-section"><article class="attachment" data-slot-id="slotTest">
-          <span class="file-name" title="sample.rar">sample.rar</span>
+          <span class="file-name" title="sample.RAR">sample.RAR</span>
           <div class="file-get"><button type="button">站内下载</button></div>
+        </article><article class="attachment" data-slot-id="slotZip">
+          <h3><span class="file-name" title="fc4960963.zip">fc4960963.zip</span></h3>
+          <div class="file-get"><button type="button">按次數下載</button></div>
         </article></section>
       </article>` : `
       <h1 class="ts"><span id="thread_subject">${title}</span></h1>
@@ -835,7 +840,51 @@ test('FC2 one-click download uses one performer lookup for RAR and magnet torren
       button.click();
       await waitFor(() => !button.disabled, 'FC2 downloads should finish');
       assert.deepEqual(lookups, ['https://fc2db.net/work/4960963/']);
-      assert.deepEqual(saved.sort(), ['FC2-4960963 示例标题[演员甲].rar', 'FC2-4960963 示例标题[演员甲].torrent']);
+      const expected = ['FC2-4960963 示例标题[演员甲].rar', 'FC2-4960963 示例标题[演员甲].torrent'];
+      if (modern) expected.push('FC2-4960963 示例标题[演员甲].zip');
+      assert.deepEqual(saved.sort(), expected);
+    } finally {
+      dom.window.close();
+      await Promise.resolve();
+      restore();
+    }
+  }
+});
+
+test('a standalone FC2 ZIP starts a lookup only when enabled and keeps the extension if both sources fail', async () => {
+  for (const enabled of [false, true]) {
+    const dom = new JSDOM(`
+      <header class="thread-header"><h1><span class="topic-tags">其他</span>(HD1080P)(发布者)(fc4048938)示例标题</h1></header>
+      <article id="first-post"><section class="attachments-section">
+        <article class="attachment" data-slot-id="zipSlot">
+          <span class="file-name" title="fc4048938.zip">fc4048938.zip</span>
+          <div class="file-get"><button>按次數下載</button></div>
+        </article>
+      </section></article>`, { url: 'https://1080xin.com/resources/zipTest' });
+    const restore = installDomGlobals(dom.window);
+    const calls = mockNativeAttachmentFetch(dom);
+    const lookups = [];
+    const saved = [];
+    globalThis.GM_getValue = (key, fallback) => {
+      if (key === 'x1080x-ex:fc2-attachment-actress-enabled' && enabled) return true;
+      if (key === 'x1080x-ex:agaghhh-hdblog-preview-enabled') return false;
+      return fallback;
+    };
+    globalThis.GM_xmlhttpRequest = details => {
+      lookups.push(details.url);
+      details.onerror();
+    };
+    dom.window.URL.createObjectURL = () => 'blob:zip';
+    dom.window.URL.revokeObjectURL = () => {};
+    dom.window.HTMLAnchorElement.prototype.click = function click() { saved.push(this.download); };
+    try {
+      await import(`../src/userscript.js?standalone-fc2-zip=${enabled}`);
+      const button = dom.window.document.getElementById('x1080x-ex-download');
+      button.click();
+      await waitFor(() => !button.disabled, 'ZIP download should finish');
+      assert.deepEqual(lookups, enabled ? ['https://fc2db.net/work/4048938/', 'https://fc2cmadb.com/articles/4048938'] : []);
+      assert.deepEqual(saved, [enabled ? 'FC2-4048938 示例标题[未知演员].zip' : 'FC2-4048938 示例标题.zip']);
+      assert.equal(calls.filter(call => call.url.endsWith('/claim')).length, 1);
     } finally {
       dom.window.close();
       await Promise.resolve();

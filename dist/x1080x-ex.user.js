@@ -1,7 +1,7 @@
 // ==UserScript==
 // @name         【x1080x 增强】下载附件和主楼图片
 // @namespace    https://github.com/Kesuy/x1080x-ex
-// @version      1.10.64-beta.1
+// @version      1.10.64-beta.2
 // @description  一键下载主楼资源，增强 JavClub 预览与搜索，支持 98堂附件定位与下载、可配置短语快捷回复及可拖动浮动按钮
 // @author       Kesuy
 // @homepageURL  https://github.com/Kesuy/x1080x-ex
@@ -568,7 +568,7 @@
     { host: "fc2cmadb.com", path: (id) => `/articles/${id}`, cookieKey: "x1080x-ex:fc2cmadb-cookie" }
   ];
   var LOOKUP_TIMEOUT = 5e3;
-  var ATTACHMENT_EXTENSION = /\.(?:torrent|rar)$/i;
+  var ATTACHMENT_EXTENSION = /\.(?:torrent|rar|zip)$/i;
   var UNKNOWN_ACTRESS = "\u672A\u77E5\u6F14\u5458";
   var OUTSIDE_WORK = 'nav, footer, aside, #rec-carousel, .rec-carousel, .rec-carousel__slide, #comments, .comments-area, .comment-list, .related, .related-works, .recommendations, [data-preview], .bg-card:has(> a[href*="/work/"])';
   var ARTICLE_COMPONENT = "Articles/Show";
@@ -10046,7 +10046,7 @@ ${title}`;
       <div style="margin:13px 0">
         <label style="display:flex;align-items:flex-start;gap:9px">
           <input data-setting="fc2-attachment-actress" type="checkbox" style="margin-top:3px">
-          <span><strong>FC2 \u9644\u4EF6\u6587\u4EF6\u540D\u52A0\u6F14\u5458</strong><small style="display:block;margin-top:2px;color:#666">\u9700\u542F\u7528\u4E0B\u8F7D\u589E\u5F3A\u3002\u70B9\u51FB\u4E0B\u8F7D\u8D44\u6E90\u65F6\u5148\u67E5 FC2DB\uFF0C\u518D\u67E5 FC2CMADB\uFF0C\u4E3A\u811A\u672C\u4FDD\u5B58\u7684 .torrent \u548C .rar \u52A0\u4E0A [\u6F14\u5458\u540D] \u6216 [\u672A\u77E5\u6F14\u5458]\u3002</small></span>
+          <span><strong>FC2 \u9644\u4EF6\u6587\u4EF6\u540D\u52A0\u6F14\u5458</strong><small style="display:block;margin-top:2px;color:#666">\u9700\u542F\u7528\u4E0B\u8F7D\u589E\u5F3A\u3002\u70B9\u51FB\u811A\u672C\u7684\u300C\u4E0B\u8F7D\u8D44\u6E90\u300D\u65F6\u5148\u67E5 FC2DB\uFF0C\u518D\u67E5 FC2CMADB\uFF0C\u4E3A .torrent\u3001.rar \u548C .zip \u52A0\u4E0A [\u6F14\u5458\u540D] \u6216 [\u672A\u77E5\u6F14\u5458]\u3002</small></span>
         </label>
         <div data-fc2-cookie-fields style="margin:10px 0 0 24px">
           <small style="display:block;color:#666">Cookie \u53EF\u9009\u3002\u767B\u5F55\u5BF9\u5E94\u7F51\u7AD9\u540E\uFF0C\u53EF\u590D\u5236\u4F5C\u54C1\u9875\u8BF7\u6C42\u7684 Cookie \u503C\uFF08name=value; name2=value2\uFF09\u3002\u6BCF\u7EC4 Cookie \u53EA\u7528\u4E8E\u5BF9\u5E94\u7F51\u7AD9\u3002</small>

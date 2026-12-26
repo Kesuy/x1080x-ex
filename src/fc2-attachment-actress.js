@@ -7,7 +7,7 @@ export const FC2_ACTRESS_SOURCES = [
 ];
 
 const LOOKUP_TIMEOUT = 5000;
-const ATTACHMENT_EXTENSION = /\.(?:torrent|rar)$/i;
+const ATTACHMENT_EXTENSION = /\.(?:torrent|rar|zip)$/i;
 const UNKNOWN_ACTRESS = '未知演员';
 const OUTSIDE_WORK = 'nav, footer, aside, #rec-carousel, .rec-carousel, .rec-carousel__slide, #comments, .comments-area, .comment-list, .related, .related-works, .recommendations, [data-preview], .bg-card:has(> a[href*="/work/"])';
 const ARTICLE_COMPONENT = 'Articles/Show';

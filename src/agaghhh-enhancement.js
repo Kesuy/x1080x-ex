@@ -966,7 +966,7 @@ export function openX1080xSettingsPanel(document = globalThis.document, { embedd
       <div style="margin:13px 0">
         <label style="display:flex;align-items:flex-start;gap:9px">
           <input data-setting="fc2-attachment-actress" type="checkbox" style="margin-top:3px">
-          <span><strong>FC2 附件文件名加演员</strong><small style="display:block;margin-top:2px;color:#666">需启用下载增强。点击下载资源时先查 FC2DB，再查 FC2CMADB，为脚本保存的 .torrent 和 .rar 加上 [演员名] 或 [未知演员]。</small></span>
+          <span><strong>FC2 附件文件名加演员</strong><small style="display:block;margin-top:2px;color:#666">需启用下载增强。点击脚本的「下载资源」时先查 FC2DB，再查 FC2CMADB，为 .torrent、.rar 和 .zip 加上 [演员名] 或 [未知演员]。</small></span>
         </label>
         <div data-fc2-cookie-fields style="margin:10px 0 0 24px">
           <small style="display:block;color:#666">Cookie 可选。登录对应网站后，可复制作品页请求的 Cookie 值（name=value; name2=value2）。每组 Cookie 只用于对应网站。</small>

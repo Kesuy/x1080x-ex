@@ -101,8 +101,11 @@ test('FC2CMADB can return performers in the initial page', async t => {
   assert.deepEqual(names, ['演员丁']);
 });
 
-test('filename suffix goes before torrent and rar only, with unsafe filename characters sanitized', () => {
+test('FC2 filenames support torrent, RAR and ZIP with safe, nonduplicated suffixes', () => {
   assert.equal(addFc2ActressSuffix('片名.torrent', ['A/B', 'C[D]']), '片名[A／B、C［D］].torrent');
+  assert.equal(addFc2ActressSuffix('片名.RAR', ['甲']), '片名[甲].RAR');
   assert.equal(addFc2ActressSuffix('片名[甲].RAR', ['甲']), '片名[甲].RAR');
-  assert.equal(addFc2ActressSuffix('片名.zip', ['甲']), '片名.zip');
+  assert.equal(addFc2ActressSuffix('片名.zip', ['甲']), '片名[甲].zip');
+  assert.equal(addFc2ActressSuffix('片名.ZIP', []), '片名[未知演员].ZIP');
+  assert.equal(addFc2ActressSuffix('片名.zip.txt', ['甲']), '片名.zip.txt');
 });
