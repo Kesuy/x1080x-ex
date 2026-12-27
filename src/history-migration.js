@@ -89,3 +89,23 @@ export function resolvedLegacyHistoryAliases(state) {
     .flatMap((values) => Array.isArray(values) ? values : [])
     .filter(isUsableHistoryAlias))];
 }
+
+// A restored title and a later redirect to a resource may be in different
+// stores. Resolve the strongest identity per TID before flattening the keys.
+export function migratedVisitKeys(...states) {
+  const byTid = new Map();
+  for (const state of states) {
+    for (const [tid, aliases] of Object.entries(state?.resolved ?? {})) {
+      if (!/^\d+$/.test(tid) || !Array.isArray(aliases)) continue;
+      const keys = byTid.get(tid) ?? new Set();
+      for (const alias of aliases) if (isUsableHistoryAlias(alias)) keys.add(alias);
+      byTid.set(tid, keys);
+    }
+  }
+  const visits = new Set();
+  for (const keys of byTid.values()) {
+    const ids = [...keys].filter(key => /^resource:[a-z0-9]+$/i.test(key));
+    for (const key of ids.length ? ids : keys) visits.add(key);
+  }
+  return [...visits];
+}

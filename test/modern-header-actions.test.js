@@ -101,3 +101,34 @@ test('modern action group is recreated before favorite after React replaces the 
   assert.equal(group.firstElementChild, newDownload);
   dom.window.close();
 });
+
+test('late toolbar keeps compact buttons and moves the original group without losing state', () => {
+  const dom = headerDom();
+  const doc = dom.window.document;
+  const actions = doc.querySelector('.thread-actions');
+  actions.remove();
+  const buttons = ['download', 'agaghhh-hdblog-search', 'agaghhh-preview-toggle', 'agaghhh-copy-code'].map(id => {
+    const button = doc.createElement('button');
+    button.id = 'x1080x-ex-' + id;
+    placeModernResourceActionButton(doc, button);
+    return button;
+  });
+  const group = doc.querySelector('h1').nextElementSibling;
+  assert.equal(group.style.width, 'max-content');
+  assert.deepEqual([...group.children], buttons);
+  for (const button of buttons) {
+    const width = button === buttons[0] ? '44px' : '38px';
+    assert.equal(button.style.width, width);
+    assert.equal(button.style.maxWidth, width);
+    assert.equal(button.style.height, '36px');
+  }
+  renderModernDownloadButton(buttons[0], 'progress', '1/3');
+  doc.querySelector('.thread-header-actions').append(actions);
+  placeModernResourceActionButton(doc, buttons[2]);
+  assert.equal(actions.firstElementChild, group);
+  assert.equal(group.nextElementSibling, actions.querySelector('.dock-side'));
+  assert.deepEqual([...group.children], buttons);
+  assert.equal(buttons[0].dataset.downloadState, 'progress');
+  assert.equal(doc.querySelectorAll('#x1080x-ex-resource-actions').length, 1);
+  dom.window.close();
+});
