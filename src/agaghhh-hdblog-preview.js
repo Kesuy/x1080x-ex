@@ -90,7 +90,9 @@ function requestText(url, gmRequest, referer = '', timeoutMs = REQUEST_TIMEOUT) 
       },
       onload(response) {
         if (response.status >= 400 || response.status === 0) {
-          reject(new Error(`请求失败（HTTP ${response.status || 0}）`));
+          const error = new Error(`请求失败（HTTP ${response.status || 0}）`);
+          error.status = response.status;
+          reject(error);
           return;
         }
         resolve({
@@ -423,10 +425,9 @@ export async function collectHdblogPreviewImageUrls(document, articleUrl, gmRequ
       urls.push(url);
     };
 
-    for (const candidate of items) {
+    const resolveOne = async (candidate) => {
       if (candidate.kind === 'image') {
-        add(candidate.directUrl || bestImageUrl(document, candidate.image));
-        continue;
+        return candidate.directUrl || bestImageUrl(document, candidate.image);
       }
 
       let target = candidate.href;
@@ -439,16 +440,27 @@ export async function collectHdblogPreviewImageUrls(document, articleUrl, gmRequ
       const pixhostShowTarget = target && isPixhostShowUrl(target, document.baseURI);
       if (pixhostShowTarget) {
         target = await resolvePixhostShowUrl(document, target, thumbnail, gmRequest, timeoutMs);
-        if (!target) continue;
+        if (!target) return null;
       }
 
       if (target && (IMAGE_EXTENSION_PATTERN.test(target) || /^https?:\/\/img\d+\./i.test(target))) {
-        add(wordpressOriginalUrl(target) || target);
-        continue;
+        return wordpressOriginalUrl(target) || target;
       }
 
-      if (image) add(bestImageUrl(document, image));
-    }
+      return image ? bestImageUrl(document, image) : null;
+    };
+
+    // Bound concurrent redirects and deduplicate in article order.
+    const resolved = new Array(items.length);
+    let next = 0;
+    const worker = async () => {
+      while (next < items.length) {
+        const index = next++;
+        resolved[index] = await resolveOne(items[index]);
+      }
+    };
+    await Promise.all(Array.from({ length: Math.min(3, items.length) }, worker));
+    resolved.forEach((url) => { if (url) add(url); });
 
     return urls;
   };
@@ -475,6 +487,32 @@ export function hdblogSearchCodeForThreadCode(code) {
   return uncensored?.[1] || normalized;
 }
 
+// Cache only confirmed article locations, never image URLs or page contents.
+const ARTICLE_CACHE_KEY = 'x1080x-ex:javclub-preview-articles';
+const ARTICLE_TTL = 30 * 60 * 1000;
+
+function recentArticles() {
+  try {
+    const now = Date.now();
+    return GM_getValue(ARTICLE_CACHE_KEY, []).filter(entry =>
+      entry && entry.time <= now && now - entry.time < ARTICLE_TTL
+      && typeof entry.url === 'string' && entry.url.startsWith(HDBLOG_ORIGIN + '/')
+      && isHdblogArticleUrl(entry.url));
+  } catch {
+    return [];
+  }
+}
+
+function rememberArticle(key, url) {
+  try {
+    const entries = recentArticles().filter(entry => entry.key !== key);
+    if (url) entries.unshift({ key, url, time: Date.now() });
+    GM_setValue(ARTICLE_CACHE_KEY, entries.slice(0, 40));
+  } catch {
+    // Storage failures must not prevent displaying the current result.
+  }
+}
+
 export async function fetchHdblogPreviewForCode(
   code,
   gmRequest = globalThis.GM_xmlhttpRequest,
@@ -489,8 +527,27 @@ export async function fetchHdblogPreviewForCode(
   const retryCount = options.retryCount ?? 0;
   const wait = options.wait ?? ((ms) => new Promise((resolve) => setTimeout(resolve, ms)));
 
-  // Always search exactly once: no match means there is nothing confirmed to retry.
+  const keywords = getHdblogBlockedKeywords();
   const searchUrl = `${HDBLOG_ORIGIN}/?s=${encodeURIComponent(searchCode)}`;
+  const cacheKey = JSON.stringify([normalizedCode, keywords]);
+  const cached = verifyImages && typeof GM_getValue === 'function'
+    && recentArticles().find(entry => entry.key === cacheKey);
+  if (cached) {
+    try {
+      const response = await requestText(cached.url, gmRequest, searchUrl, timeoutMs);
+      const article = parseHtml(response.html, response.finalUrl || cached.url, hostDocument);
+      const title = normalizeText(article?.querySelector('main#genesis-content article.entry h1.entry-title')?.textContent);
+      if (codeTokenMatches(title, searchCode) && chooseHdblogSearchResult([{ title, url: cached.url }], searchCode, keywords).selected) {
+        const imageUrls = await collectHdblogPreviewImageUrls(article, cached.url, gmRequest, hostDocument, timeoutMs);
+        if (imageUrls.length) return {
+          code: normalizedCode, articleUrl: cached.url, imageUrls, blocked: [], remaining: [{ title, url: cached.url }],
+        };
+      }
+    } catch (error) {
+      if (error?.status === 403 || error?.status === 429) throw error;
+    }
+    rememberArticle(cacheKey, null);
+  }
   const searchResponse = await requestText(searchUrl, gmRequest, `${HDBLOG_ORIGIN}/`, timeoutMs);
   const searchDocument = parseHtml(searchResponse.html, searchResponse.finalUrl || searchUrl, hostDocument);
   if (!searchDocument) return { code: normalizedCode, articleUrl: '', imageUrls: [], blocked: [], remaining: [] };
@@ -504,7 +561,7 @@ export async function fetchHdblogPreviewForCode(
       candidates.push({ url: searchResponse.finalUrl, title });
     }
   }
-  const selection = chooseHdblogSearchResult(candidates, searchCode, getHdblogBlockedKeywords());
+  const selection = chooseHdblogSearchResult(candidates, searchCode, keywords);
   if (!selection.selected) {
     return { code: normalizedCode, articleUrl: '', imageUrls: [], ...selection };
   }
@@ -518,17 +575,23 @@ export async function fetchHdblogPreviewForCode(
     for (let attempt = 0; attempt <= retryCount; attempt += 1) {
       let shouldRetry = false;
       try {
-        const articleResponse = await requestText(articleUrl, gmRequest, searchUrl, timeoutMs);
-        const articleDocument = parseHtml(
-          articleResponse.html, articleResponse.finalUrl || articleUrl, hostDocument
-        );
+        let articleDocument = attempt === 0 && articleUrl === searchResponse.finalUrl
+          && previewRange(searchDocument) ? searchDocument : null;
+        if (!articleDocument) {
+          const response = await requestText(articleUrl, gmRequest, searchUrl, timeoutMs);
+          articleDocument = parseHtml(response.html, response.finalUrl || articleUrl, hostDocument);
+        }
         // No Preview is final for this article, not for same-code alternatives.
         if (!articleDocument || !previewRange(articleDocument)) break;
         imageUrls = await collectHdblogPreviewImageUrls(
           articleDocument, articleUrl, gmRequest,
           verifyImages ? hostDocument : null, timeoutMs
         );
-        if (imageUrls.length) break;
+        if (imageUrls.length) {
+          if (verifyImages && typeof GM_setValue === 'function' && codeTokenMatches(candidate.title, searchCode)
+            && isHdblogArticleUrl(articleUrl)) rememberArticle(cacheKey, articleUrl);
+          break;
+        }
         shouldRetry = true;
       } catch (error) {
         shouldRetry = true;
@@ -536,6 +599,10 @@ export async function fetchHdblogPreviewForCode(
           code: normalizedCode, articleUrl, attempt: attempt + 1,
           error: error?.message || String(error),
         });
+        // Respect access blocks and rate limits across same-site variants.
+        if (error?.status === 403 || error?.status === 429) {
+          return { code: normalizedCode, articleUrl, imageUrls: [], ...selection };
+        }
       }
       if (!shouldRetry || attempt >= retryCount) break;
       await wait(Math.min(500 * (attempt + 1), 2000));
@@ -694,6 +761,7 @@ export async function installAgaghhhHdblogPreview(
     if (!result?.imageUrls?.length && isAgaghhhJavfreePreviewFallbackEnabled()) {
       try {
         result = await fetchJavfreePreviewForCode(code, gmRequest, document);
+        result = await filterPixhostUnavailableImageUrls(result, document);
       } catch (error) {
         console.warn('[x1080x-ex] JavFree preview fallback failed', {
           code, error: error?.message || String(error),
@@ -701,18 +769,16 @@ export async function installAgaghhhHdblogPreview(
       }
     }
 
-    result = await filterPixhostUnavailableImageUrls(result, document);
-
     if (!result?.imageUrls?.length && isOfficialPreviewFallbackEnabled()) {
       try {
         result = await fetchOfficialPreviewFallbackForCode(code, gmRequest, document);
+        result = await filterPixhostUnavailableImageUrls(result, document);
       } catch (error) {
         console.warn('[x1080x-ex] official preview fallback failed', {
           code, error: error?.message || String(error),
         });
       }
     }
-    result = await filterPixhostUnavailableImageUrls(result, document);
 
     // Ignore results from a prior resource when Next.js navigates without a reload.
     if (!isX1080xPreviewEnabled()

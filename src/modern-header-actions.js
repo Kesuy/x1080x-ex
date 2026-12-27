@@ -70,18 +70,21 @@ export function ensureModernDownloadStatus(document) {
 }
 
 export function ensureModernResourceActionGroup(document) {
-  if (!document?.querySelector('.thread-header h1')) return null;
-  const actions = document.querySelector('.thread-header .thread-actions');
-  if (!actions) return null;
+  const title = document?.querySelector('.thread-header h1');
+  if (!title) return null;
+  const actions = title.closest('.thread-header').querySelector('.thread-actions');
 
   let group = document.getElementById(MODERN_RESOURCE_ACTIONS_ID);
-  if (!group || group.parentElement !== actions) {
+  if (!group) {
     group = document.createElement('div');
     group.id = MODERN_RESOURCE_ACTIONS_ID;
     group.setAttribute('role', 'group');
     group.setAttribute('aria-label', '资源快捷操作');
     Object.assign(group.style, {
       display: 'inline-flex',
+      width: 'max-content',
+      alignSelf: 'center',
+      justifySelf: 'end',
       alignItems: 'center',
       justifyContent: 'flex-end',
       gap: '8px',
@@ -90,6 +93,13 @@ export function ensureModernResourceActionGroup(document) {
       whiteSpace: 'nowrap',
       verticalAlign: 'middle',
     });
+  }
+
+  // The title may render before the native toolbar. Keep the same compact
+  // group and its listeners when the toolbar arrives.
+  if (!actions) {
+    if (title.nextElementSibling !== group) title.after(group);
+    return group;
   }
 
   const favorite = favoriteButton(actions);
@@ -108,14 +118,19 @@ export function placeModernResourceActionButton(document, button) {
   const group = ensureModernResourceActionGroup(document);
   if (!group) return false;
 
+  const width = button.id === 'x1080x-ex-download' ? '44px' : '38px';
   Object.assign(button.style, {
     float: 'none',
     display: 'inline-flex',
     alignItems: 'center',
     justifyContent: 'center',
-    width: button.id === 'x1080x-ex-download' ? '44px' : 'max-content',
-    minWidth: button.id === 'x1080x-ex-download' ? '44px' : '38px',
-    maxWidth: button.id === 'x1080x-ex-download' ? '44px' : '',
+    width,
+    minWidth: width,
+    maxWidth: width,
+    height: '36px',
+    minHeight: '36px',
+    maxHeight: '36px',
+    padding: '0',
     boxSizing: 'border-box',
     margin: '0',
     flex: '0 0 auto',

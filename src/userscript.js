@@ -58,6 +58,7 @@ import {
   historyAliasesForTitle,
   legacyThreadUrl,
   legacyTidFromHistoryValue,
+  migratedVisitKeys,
   resolvedLegacyHistoryAliases,
   isUsableHistoryAlias,
   compatibleHistoryKeys,
@@ -452,6 +453,7 @@ function forgetDurableVisitMarker(id) {
 function batchThreadHistoryKeys(thread) {
   if (!thread) return [];
   const id = batchOpenHistoryId(thread.url);
+  if (id.startsWith('tid:')) return [id];
   // Tooltips may hide the actual code in link text; inspect both for aliases.
   const titles = [thread.link?.textContent, thread.link?.getAttribute('title')]
     .filter((value) => typeof value === 'string' && value.trim());
@@ -481,9 +483,13 @@ function readBatchOpenHistory() {
   const aliases = config.kind === 'agaghhh'
     ? GM_getValue(AGAGHHH_HISTORY_ALIASES_KEY, [])
     : [];
-  const resolvedAliases = config.kind === 'agaghhh'
-    ? [...resolvedLegacyHistoryAliases(GM_getValue(AGAGHHH_LEGACY_HISTORY_MIGRATION_KEY, {})),
-      ...resolvedLegacyHistoryAliases(GM_getValue(AGAGHHH_HISTORY_RECOVERED_KEY, {}))]
+  // Only TID migrations without a resource ID need title matching. The old
+  // shared alias index mixes ordinary visits from unrelated boards.
+  const resolvedAliases = config.modern
+    ? migratedVisitKeys(
+      GM_getValue(AGAGHHH_LEGACY_HISTORY_MIGRATION_KEY, {}),
+      GM_getValue(AGAGHHH_HISTORY_RECOVERED_KEY, {})
+    )
     : [];
   const independentVisits = listDurableVisitMarkers().filter((id) => (
     config.kind === 'hdblog'
@@ -491,11 +497,11 @@ function readBatchOpenHistory() {
       : config.modern ? /^resource:[a-z0-9]+$/i.test(id) : /^tid:\d+$/.test(id)
   ));
   const values = [
-    ...(Array.isArray(stored) ? stored : []),
+    ...stored.filter(value => !config.modern || /^resource:/i.test(value)),
     ...independentVisits,
     ...(config.kind === 'hdblog' ? listJavclubVisitMarkers() : []),
-    ...(Array.isArray(legacy) ? legacy.filter(isUsableHistoryAlias) : []),
-    ...(Array.isArray(aliases) ? aliases : []),
+    ...legacy.filter(value => /^resource:/i.test(value)),
+    ...(Array.isArray(aliases) ? aliases.filter(value => /^resource:/i.test(value)) : []),
     ...resolvedAliases,
   ];
   return [...new Set(values.filter((value) => (
@@ -785,6 +791,7 @@ function rememberBatchOpenedThread(url, titleText = '') {
     rememberDurableVisitMarker(evicted);
   }
   GM_setValue(config.historyKey, history.slice(-limit));
+  if (config.modern) return true;
 
   let title = titleText;
   try {

@@ -3,6 +3,7 @@ import assert from 'node:assert/strict';
 import { JSDOM } from 'jsdom';
 import { buildDownloadJobs } from '../src/core.js';
 import {
+  installAgaghhhHdblogPreview,
   fetchHdblogPreviewForCode,
   getHdblogPreviewLoadingSettings,
   renderAgaghhhHdblogPreview,
@@ -31,7 +32,8 @@ function lookup(responses, options = {}) {
       request.onload({ status: 200, finalUrl: SEARCH, responseText: responses.search ?? resultPage });
     } else if (request.url === ARTICLE) {
       const response = responses.articles?.[articleCall++];
-      if (response === 'error') request.onerror();
+      if (typeof response === 'number') request.onload({ status: response });
+      else if (response === 'error') request.onerror();
       else if (response === 'timeout') request.ontimeout();
       else request.onload({ status: 200, finalUrl: ARTICLE, responseText: response ?? validArticle });
     } else throw new Error(`unexpected request: ${request.url}`);
@@ -181,4 +183,105 @@ test('modern non-BT download collects its cover and an injected Preview', () => 
     [IMAGE, 'RTRY-001 B.jpg'],
   ]);
   dom.window.close();
+});
+
+test('x1080x resolves redirects concurrently in bounded groups and checks each Pixhost image once', async () => {
+  const ids = [1, 2, 3, 4, 5];
+  const links = ids.map(id => '<a href="https://javclub.me/refer/' + id + '"><img src="https://example.org/' + id + '.jpg"></a>');
+  const ctx = lookup({ articles: [validArticle.replace(/<a .*?<\/a>/, links.join(''))] });
+  const { window } = ctx.doc;
+  ctx.doc.reconfigure({ url: 'https://1080xin.com/resources/sample01' });
+  window.document.body.innerHTML = '<header class="thread-header"><h1>RTRY-001 Sample</h1></header><article id="first-post">Post</article>';
+  const checked = [];
+  window.Image = class {
+    set src(url) {
+      checked.push(url);
+      this.naturalWidth = 900;
+      this.naturalHeight = 600;
+      queueMicrotask(() => this.onload());
+    }
+  };
+  const asset = id => 'https://img1.pixhost.to/images/100/' + id + '.jpg';
+  let active = 0;
+  let peak = 0;
+  const gm = request => {
+    if (!request.url.includes('/refer/')) return ctx.gmRequest(request);
+    peak = Math.max(peak, ++active);
+    const id = request.url.split('/').pop();
+    setTimeout(() => {
+      active--;
+      request.onload({ status: 200, finalUrl: asset(id), responseText: '' });
+    }, id === '1' ? 20 : 0);
+  };
+  try {
+    const section = await installAgaghhhHdblogPreview(window.document, window.location, gm);
+    assert.equal(peak, 3);
+    assert.deepEqual(checked, ids.map(asset));
+    assert.deepEqual([...section.querySelectorAll('img')].map(img => img.src), ids.map(asset));
+  } finally {
+    window.close();
+  }
+});
+
+test('JavClub access blocks and rate limits stop retries and same-site variants immediately', async () => {
+  for (const status of [403, 429]) {
+    const search = resultPage.replace('</main>', '<article class="entry"><h2 class="entry-title"><a href="https://javclub.me/5678.html">RTRY-001 Alternative</a></h2></article></main>');
+    const waits = [];
+    const ctx = lookup({ search, articles: [status] }, { wait: ms => waits.push(ms) });
+    const result = await ctx.run(5);
+    assert.deepEqual(result.imageUrls, []);
+    assert.deepEqual(waits, []);
+    assert.deepEqual(ctx.requests.map(request => request.url), [SEARCH, ARTICLE]);
+  }
+});
+
+test('JavClub transient server errors still retry', async () => {
+  const ctx = lookup({ articles: [503, validArticle] });
+  assert.deepEqual((await ctx.run()).imageUrls, [IMAGE]);
+  assert.equal(ctx.requests.length, 3);
+});
+
+test('verified articles skip repeat searches, revalidate titles, respect filters and expire', async (t) => {
+  const store = new Map();
+  const oldGet = globalThis.GM_getValue;
+  const oldSet = globalThis.GM_setValue;
+  globalThis.GM_getValue = (key, fallback) => store.get(key) ?? fallback;
+  globalThis.GM_setValue = (key, value) => store.set(key, value);
+  t.after(() => {
+    globalThis.GM_getValue = oldGet;
+    globalThis.GM_setValue = oldSet;
+  });
+  const article = validArticle.replace('<div', '<h1 class="entry-title">RTRY-001 Sample</h1><div');
+  async function run(first = article) {
+    const ctx = lookup({ articles: [first, article] });
+    try {
+      const result = await fetchHdblogPreviewForCode('RTRY-001', ctx.gmRequest, ctx.doc.window.document, true);
+      return [ctx.requests.map(r => r.url), result.imageUrls];
+    } finally {
+      ctx.doc.window.close();
+    }
+  }
+  assert.deepEqual(await run(), [[SEARCH, ARTICLE], [IMAGE]]);
+  assert.deepEqual(await run(), [[ARTICLE], [IMAGE]]);
+  assert.deepEqual(await run(article.replace('RTRY-001', 'OTHER-002')), [[ARTICLE, SEARCH, ARTICLE], [IMAGE]]);
+  store.set('x1080x-ex:hdblog-blocked-keywords', 'Sample');
+  assert.deepEqual(await run(), [[SEARCH], []]);
+  store.delete('x1080x-ex:hdblog-blocked-keywords');
+  const later = Date.now() + 31 * 60000;
+  t.mock.method(Date, 'now', () => later);
+  assert.deepEqual(await run(), [[SEARCH, ARTICLE], [IMAGE]]);
+});
+
+test('a search redirected to a complete matching Preview needs only one request', async () => {
+  const ctx = lookup({});
+  const requests = [];
+  const gm = request => {
+    requests.push(request.url);
+    request.onload({ status: 200, finalUrl: ARTICLE,
+      responseText: validArticle.replace('<div', '<h1 class="entry-title">RTRY-001 Sample</h1><div') });
+  };
+  const result = await fetchHdblogPreviewForCode('RTRY-001', gm, ctx.doc.window.document);
+  ctx.doc.window.close();
+  assert.deepEqual(result.imageUrls, [IMAGE]);
+  assert.deepEqual(requests, [SEARCH]);
 });

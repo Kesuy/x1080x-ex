@@ -1584,7 +1584,7 @@ test('local recovery import restores modern marks and unopened counts without ch
   } finally { dom.window.close(); await Promise.resolve(); restore(); }
 });
 
-test('recorded resource IDs and hydrated title aliases survive a custom domain change', async () => {
+test('domain changes preserve resource IDs without treating different resources with matching codes as visited', async () => {
   const values = new Map([
     ['x1080x-ex:agaghhh-primary-domain', 'first.example.net'],
     ['x1080x-ex:agaghhh-batch-open-history-enabled', true],
@@ -1612,8 +1612,8 @@ test('recorded resource IDs and hydrated title aliases survive a custom domain c
   try {
     await import(`../src/userscript.js?domain-visit=${Date.now()}`);
     visited.window.document.querySelector('h1').firstChild.nodeValue = 'FNS-267 后加载的标题';
-    await waitFor(() => values.get('x1080x-ex:agaghhh-history-title-aliases')?.includes('code:FNS-267'),
-      'the actual asynchronously rendered title must be saved');
+    await new Promise(resolve => visited.window.setTimeout(resolve, 0));
+    assert.equal(values.has('x1080x-ex:agaghhh-history-title-aliases'), false);
     assert.deepEqual(values.get('x1080x-ex:1080xin-resource-history'), ['resource:earlier', 'resource:recordedID']);
     assert.equal((await import('../src/settings-actions.js')).runSiteSettingsTool('primary-domain'), true);
     assert.equal(values.get('x1080x-ex:agaghhh-primary-domain'), 'second.example.net');
@@ -1629,11 +1629,10 @@ test('recorded resource IDs and hydrated title aliases survive a custom domain c
   installStorage();
   try {
     await import(`../src/userscript.js?domain-board=${Date.now()}`);
-    for (const id of ['recordedID', 'reindexedID']) {
-      assert.equal(board.window.document.querySelector(`[href="/resources/${id}"]`).getAttribute('data-x1080x-batch-opened'), '1');
-    }
+    assert.equal(board.window.document.querySelector('[href="/resources/recordedID"]').getAttribute('data-x1080x-batch-opened'), '1');
+    assert.equal(board.window.document.querySelector('[href="/resources/reindexedID"]').hasAttribute('data-x1080x-batch-opened'), false);
     assert.equal(board.window.document.querySelector('[href="/resources/unreadID"]').hasAttribute('data-x1080x-batch-opened'), false);
-    assert.equal(board.window.document.getElementById('x1080x-ex-open-page').textContent, '批量打开未浏览（1）');
+    assert.equal(board.window.document.getElementById('x1080x-ex-open-page').textContent, '批量打开未浏览（2）');
     const locator = board.window.document.getElementById('x1080x-ex-batch-progress-locator');
     locator.click();
     await waitFor(() => values.get('x1080x-ex:agaghhh-batch-progress-map')['https://agaghhh.cc/boards/domainTest'].url
@@ -2366,4 +2365,38 @@ test('JavClub re-marks late-rendered and replaced article cards without full rel
     await waitFor(() => dom.window.document.getElementById('x1080x-ex-open-page')?.textContent === '批量打开未浏览（0）',
       'counter must follow replaced cards');
   } finally { restore(); dom.window.close(); }
+});
+
+test('modern boards ignore old global aliases for identical titles, codes, numbers and tooltips', async () => {
+  const aliases = ['code:FNS-267', 'title:identicaltitle', 'number:1234567', 'code:FC2-7654321'];
+  const values = new Map([
+    ['x1080x-ex:agaghhh-batch-open-history-enabled', true],
+    ['x1080x-ex:agaghhh-batch-open-unopened-only', true],
+    ['x1080x-ex:agaghhh-history-title-aliases', aliases],
+    ['x1080x-ex:1080xin-resource-history', ['resource:seen', ...aliases]],
+    ['x1080x-ex:agaghhh-legacy-history-migration-v1', { resolved: { 123: ['resource:seen', ...aliases] } }],
+    ['x1080x-ex:agaghhh-history-recovered-titles-v1', { resolved: { 123: aliases } }],
+  ]);
+  for (const [board, rows, count] of [
+    ['A', '<a class="resource-title" href="/resources/seen?return=/boards/A">FNS-267 Original</a>', 0],
+    ['B', [
+      '<a class="resource-title" href="/resources/other">FNS-267 Other</a>',
+      '<a class="resource-title" href="/resources/same">Identical title</a>',
+      '<a class="resource-title" href="/resources/numeric">1234567</a>',
+      '<a class="resource-title" href="/resources/tip" title="FC2-PPV-7654321">Tooltip</a>',
+    ].join('</article><article class="thread-row">'), 4],
+  ]) {
+    const dom = new JSDOM('<div class="thread-list"><div class="pgt"><div class="pg"><strong>1</strong></div></div><article class="thread-row">' + rows + '</article></div>',
+      { url: 'https://1080xin.com/boards/' + board });
+    const restore = installDomGlobals(dom.window);
+    globalThis.GM_getValue = (key, fallback) => values.get(key) ?? fallback;
+    globalThis.GM_setValue = (key, value) => values.set(key, value);
+    try {
+      await import('../src/userscript.js?cross-board-history=' + board);
+      const doc = dom.window.document;
+      assert.equal(doc.querySelectorAll('[data-x1080x-batch-opened="1"]').length, board === 'A' ? 1 : 0);
+      assert.match(doc.getElementById('x1080x-ex-open-page').textContent, new RegExp(String(count)));
+      assert.deepEqual(values.get('x1080x-ex:agaghhh-history-title-aliases'), aliases);
+    } finally { dom.window.close(); await Promise.resolve(); restore(); }
+  }
 });

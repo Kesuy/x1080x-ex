@@ -224,6 +224,10 @@ export function isAgaghhhForumSearchPage(locationObject = globalThis.location) {
   } catch {
     return false;
   }
+  if (/^\/search\/?$/.test(url.pathname)) {
+    return Boolean(normalizeText(url.searchParams.get('q')))
+      && (url.searchParams.get('page') ?? '1') === '1';
+  }
   if (!/\/search\.php$/i.test(url.pathname) || url.searchParams.get('mod') !== 'forum') return false;
   const hasSearch = normalizeText(url.searchParams.get('srchtxt')) || url.searchParams.has('searchid');
   if (!hasSearch) return false;
@@ -298,8 +302,28 @@ function getAgaghhhBlockedKeywords() {
   return parseAgaghhhBlockedKeywords(getAgaghhhBlockedKeywordsText());
 }
 
+function modernSearchUrls(document) {
+  const root = document.querySelector('#main-content, main');
+  if (!root) return [];
+  const results = new Map();
+  for (const link of root.querySelectorAll(
+    'article.thread-row a.resource-title[href], .search-results a[href*="/resources/"], .search-result a[href*="/resources/"]'
+  )) {
+    if (link.closest('nav, aside, footer, .is-sticky, .related, .recommendations, [hidden]')) continue;
+    try {
+      const url = new URL(link.getAttribute('href'), document.baseURI);
+      const id = url.pathname.match(/^\/resources\/([a-z0-9]+)\/?$/i)?.[1];
+      if (id && url.origin === document.location.origin && !results.has(id)) results.set(id, url.href);
+    } catch {
+      // Ignore malformed links.
+    }
+  }
+  return [...results.values()];
+}
+
 export function collectAgaghhhSearchResultUrls(document) {
   if (!document) return [];
+  if (/^\/search\/?$/.test(document.location?.pathname)) return modernSearchUrls(document);
   const seen = new Set();
   const anchors = document.querySelectorAll(
     '#ct .slst a[href], #threadlist a.xst[href], #threadlist a[href*="mod=viewthread"][href*="tid="]'
@@ -321,6 +345,10 @@ export function findAgaghhhSingleSearchResultUrl(
   locationObject = globalThis.location
 ) {
   if (!document || !isAgaghhhForumSearchPage(locationObject)) return '';
+  if (/^\/search\/?$/.test(document.location?.pathname)
+    && document.querySelector('#main-content, main')?.querySelector(
+      '[aria-busy="true"], a[rel="next"], a[href*="/search?"][href*="page=2"], .pagination a, .pg .pg-n, .pg button:not([disabled])'
+    )) return '';
   const results = collectAgaghhhSearchResultUrls(document);
   return results.length === 1 ? results[0] : '';
 }
@@ -571,8 +599,7 @@ function openSearchTab(document, url) {
 
 function isModernResourceDetailPage(document) {
   const pathname = document?.defaultView?.location?.pathname || '';
-  return /^\/resources\/[a-z0-9]+\/?$/i.test(pathname)
-    && Boolean(document.querySelector('.thread-header h1'));
+  return /^\/resources\/[a-z0-9]+\/?$/i.test(pathname);
 }
 
 function installHdblogSearchButton(document) {
@@ -605,8 +632,10 @@ function installHdblogSearchButton(document) {
     });
   }
 
-  if (isModernResourceDetailPage(document)
-    && placeModernResourceActionButton(document, button)) return;
+  if (isModernResourceDetailPage(document)) {
+    placeModernResourceActionButton(document, button);
+    return;
+  }
   if (!created) return;
 
   const downloadButton = document.getElementById(DOWNLOAD_BUTTON_ID);
@@ -668,8 +697,10 @@ function installPreviewToggleButton(document, gmRequest = globalThis.GM_xmlhttpR
     });
   }
   updatePreviewToggleButton(button);
-  if (isModernResourceDetailPage(document)
-    && placeModernResourceActionButton(document, button)) return;
+  if (isModernResourceDetailPage(document)) {
+    placeModernResourceActionButton(document, button);
+    return;
+  }
   if (!created) return;
 
   const searchButton = document.getElementById(SEARCH_BUTTON_ID);
@@ -709,8 +740,10 @@ function installCopyCodeButton(document) {
     });
   }
 
-  if (isModernResourceDetailPage(document)
-    && placeModernResourceActionButton(document, button)) return;
+  if (isModernResourceDetailPage(document)) {
+    placeModernResourceActionButton(document, button);
+    return;
+  }
   if (!created) return;
 
   const downloadButton = document.getElementById(DOWNLOAD_BUTTON_ID);
@@ -741,7 +774,7 @@ function isInternalPreviewMutation(mutation) {
 }
 
 function refreshModernResourceActionButtons(document, gmRequest = globalThis.GM_xmlhttpRequest) {
-  if (!isModernResourceDetailPage(document)) return;
+  if (!isModernResourceDetailPage(document) || !document.querySelector('.thread-header h1')) return;
   const downloadButton = document.getElementById(DOWNLOAD_BUTTON_ID);
   if (downloadButton) {
     placeModernResourceActionButton(document, downloadButton);
@@ -759,12 +792,22 @@ function refreshModernResourceActionButtons(document, gmRequest = globalThis.GM_
   else document.getElementById(COPY_BUTTON_ID)?.remove();
 }
 
-function observeModernResourceActionButtons(document, gmRequest = globalThis.GM_xmlhttpRequest) {
+function observeModernResourceActionButtons(document, gmRequest, locationObject) {
   if (!document?.body || modernActionObservers.has(document)) return;
   const Observer = document.defaultView?.MutationObserver;
   if (typeof Observer !== 'function') return;
+  let redirectTimer;
   const observer = new Observer((mutations) => {
     if (mutations.every(isInternalPreviewMutation)) return;
+    if (/^\/search\/?$/.test(locationObject.pathname)) {
+      clearTimeout(redirectTimer);
+      if (isAgaghhhSearchAutoRedirectEnabled() && isAgaghhhForumSearchPage(locationObject)) {
+        redirectTimer = setTimeout(() => {
+          if (installAgaghhhSearchAutoRedirect(document, locationObject)) observer.disconnect();
+        }, 180);
+      }
+      return;
+    }
     refreshModernResourceActionButtons(document, gmRequest);
     // Next.js can hydrate the resource title and first post after document-idle.
     // The Preview installer deduplicates in-flight lookups and completed pages.
@@ -1311,5 +1354,5 @@ export function installAgaghhhEnhancement(
 
   if (downloadEnabled && isAgaghhhRealActressEnabled()) bindRealActressDownload(document, gmRequest);
   refreshModernResourceActionButtons(document, gmRequest);
-  observeModernResourceActionButtons(document, gmRequest);
+  observeModernResourceActionButtons(document, gmRequest, locationObject);
 }

@@ -1,7 +1,7 @@
 // ==UserScript==
 // @name         【x1080x 增强】下载附件和主楼图片
 // @namespace    https://github.com/Kesuy/x1080x-ex
-// @version      1.10.64
+// @version      1.10.65
 // @description  一键下载主楼资源，增强 JavClub 预览与搜索，支持 98堂附件定位与下载、可配置短语快捷回复及可拖动浮动按钮
 // @author       Kesuy
 // @homepageURL  https://github.com/Kesuy/x1080x-ex
@@ -4847,7 +4847,9 @@ body.${ARTICLE_BODY_CLASS} #genesis-content.content {
         },
         onload(response) {
           if (response.status >= 400 || response.status === 0) {
-            reject(new Error(`\u8BF7\u6C42\u5931\u8D25\uFF08HTTP ${response.status || 0}\uFF09`));
+            const error = new Error(`\u8BF7\u6C42\u5931\u8D25\uFF08HTTP ${response.status || 0}\uFF09`);
+            error.status = response.status;
+            reject(error);
             return;
           }
           resolve({
@@ -5124,10 +5126,9 @@ body.${ARTICLE_BODY_CLASS} #genesis-content.content {
         seen.add(key);
         urls.push(url);
       };
-      for (const candidate of items) {
+      const resolveOne = async (candidate) => {
         if (candidate.kind === "image") {
-          add(candidate.directUrl || bestImageUrl(document2, candidate.image));
-          continue;
+          return candidate.directUrl || bestImageUrl(document2, candidate.image);
         }
         let target = candidate.href;
         const image = candidate.image;
@@ -5138,14 +5139,25 @@ body.${ARTICLE_BODY_CLASS} #genesis-content.content {
         const pixhostShowTarget = target && isPixhostShowUrl(target, document2.baseURI);
         if (pixhostShowTarget) {
           target = await resolvePixhostShowUrl(document2, target, thumbnail, gmRequest2, timeoutMs);
-          if (!target) continue;
+          if (!target) return null;
         }
         if (target && (IMAGE_EXTENSION_PATTERN4.test(target) || /^https?:\/\/img\d+\./i.test(target))) {
-          add(wordpressOriginalUrl2(target) || target);
-          continue;
+          return wordpressOriginalUrl2(target) || target;
         }
-        if (image) add(bestImageUrl(document2, image));
-      }
+        return image ? bestImageUrl(document2, image) : null;
+      };
+      const resolved = new Array(items.length);
+      let next = 0;
+      const worker = async () => {
+        while (next < items.length) {
+          const index = next++;
+          resolved[index] = await resolveOne(items[index]);
+        }
+      };
+      await Promise.all(Array.from({ length: Math.min(3, items.length) }, worker));
+      resolved.forEach((url) => {
+        if (url) add(url);
+      });
       return urls;
     };
     const verify = async (urls) => {
@@ -5167,6 +5179,24 @@ body.${ARTICLE_BODY_CLASS} #genesis-content.content {
     const uncensored = normalized.match(/^[A-Z0-9]{2,12}-(\d{6}[-_]\d{3,4})$/i);
     return uncensored?.[1] || normalized;
   }
+  var ARTICLE_CACHE_KEY = "x1080x-ex:javclub-preview-articles";
+  var ARTICLE_TTL = 30 * 60 * 1e3;
+  function recentArticles() {
+    try {
+      const now = Date.now();
+      return GM_getValue(ARTICLE_CACHE_KEY, []).filter((entry) => entry && entry.time <= now && now - entry.time < ARTICLE_TTL && typeof entry.url === "string" && entry.url.startsWith(HDBLOG_ORIGIN + "/") && isHdblogArticleUrl(entry.url));
+    } catch {
+      return [];
+    }
+  }
+  function rememberArticle(key, url) {
+    try {
+      const entries = recentArticles().filter((entry) => entry.key !== key);
+      if (url) entries.unshift({ key, url, time: Date.now() });
+      GM_setValue(ARTICLE_CACHE_KEY, entries.slice(0, 40));
+    } catch {
+    }
+  }
   async function fetchHdblogPreviewForCode(code, gmRequest2 = globalThis.GM_xmlhttpRequest, hostDocument = globalThis.document, verifyImages = false, options = {}) {
     const normalizedCode = String(code || "").trim().toUpperCase();
     if (!normalizedCode) return { code: "", articleUrl: "", imageUrls: [], blocked: [], remaining: [] };
@@ -5174,7 +5204,30 @@ body.${ARTICLE_BODY_CLASS} #genesis-content.content {
     const timeoutMs = options.timeoutMs ?? REQUEST_TIMEOUT6;
     const retryCount = options.retryCount ?? 0;
     const wait = options.wait ?? ((ms) => new Promise((resolve) => setTimeout(resolve, ms)));
+    const keywords = getHdblogBlockedKeywords();
     const searchUrl = `${HDBLOG_ORIGIN}/?s=${encodeURIComponent(searchCode)}`;
+    const cacheKey = JSON.stringify([normalizedCode, keywords]);
+    const cached = verifyImages && typeof GM_getValue === "function" && recentArticles().find((entry) => entry.key === cacheKey);
+    if (cached) {
+      try {
+        const response = await requestText3(cached.url, gmRequest2, searchUrl, timeoutMs);
+        const article = parseHtml3(response.html, response.finalUrl || cached.url, hostDocument);
+        const title = normalizeText6(article?.querySelector("main#genesis-content article.entry h1.entry-title")?.textContent);
+        if (codeTokenMatches3(title, searchCode) && chooseHdblogSearchResult([{ title, url: cached.url }], searchCode, keywords).selected) {
+          const imageUrls2 = await collectHdblogPreviewImageUrls(article, cached.url, gmRequest2, hostDocument, timeoutMs);
+          if (imageUrls2.length) return {
+            code: normalizedCode,
+            articleUrl: cached.url,
+            imageUrls: imageUrls2,
+            blocked: [],
+            remaining: [{ title, url: cached.url }]
+          };
+        }
+      } catch (error) {
+        if (error?.status === 403 || error?.status === 429) throw error;
+      }
+      rememberArticle(cacheKey, null);
+    }
     const searchResponse = await requestText3(searchUrl, gmRequest2, `${HDBLOG_ORIGIN}/`, timeoutMs);
     const searchDocument = parseHtml3(searchResponse.html, searchResponse.finalUrl || searchUrl, hostDocument);
     if (!searchDocument) return { code: normalizedCode, articleUrl: "", imageUrls: [], blocked: [], remaining: [] };
@@ -5185,7 +5238,7 @@ body.${ARTICLE_BODY_CLASS} #genesis-content.content {
         candidates.push({ url: searchResponse.finalUrl, title });
       }
     }
-    const selection = chooseHdblogSearchResult(candidates, searchCode, getHdblogBlockedKeywords());
+    const selection = chooseHdblogSearchResult(candidates, searchCode, keywords);
     if (!selection.selected) {
       return { code: normalizedCode, articleUrl: "", imageUrls: [], ...selection };
     }
@@ -5197,12 +5250,11 @@ body.${ARTICLE_BODY_CLASS} #genesis-content.content {
       for (let attempt = 0; attempt <= retryCount; attempt += 1) {
         let shouldRetry = false;
         try {
-          const articleResponse = await requestText3(articleUrl, gmRequest2, searchUrl, timeoutMs);
-          const articleDocument = parseHtml3(
-            articleResponse.html,
-            articleResponse.finalUrl || articleUrl,
-            hostDocument
-          );
+          let articleDocument = attempt === 0 && articleUrl === searchResponse.finalUrl && previewRange4(searchDocument) ? searchDocument : null;
+          if (!articleDocument) {
+            const response = await requestText3(articleUrl, gmRequest2, searchUrl, timeoutMs);
+            articleDocument = parseHtml3(response.html, response.finalUrl || articleUrl, hostDocument);
+          }
           if (!articleDocument || !previewRange4(articleDocument)) break;
           imageUrls = await collectHdblogPreviewImageUrls(
             articleDocument,
@@ -5211,7 +5263,10 @@ body.${ARTICLE_BODY_CLASS} #genesis-content.content {
             verifyImages ? hostDocument : null,
             timeoutMs
           );
-          if (imageUrls.length) break;
+          if (imageUrls.length) {
+            if (verifyImages && typeof GM_setValue === "function" && codeTokenMatches3(candidate.title, searchCode) && isHdblogArticleUrl(articleUrl)) rememberArticle(cacheKey, articleUrl);
+            break;
+          }
           shouldRetry = true;
         } catch (error) {
           shouldRetry = true;
@@ -5221,6 +5276,9 @@ body.${ARTICLE_BODY_CLASS} #genesis-content.content {
             attempt: attempt + 1,
             error: error?.message || String(error)
           });
+          if (error?.status === 403 || error?.status === 429) {
+            return { code: normalizedCode, articleUrl, imageUrls: [], ...selection };
+          }
         }
         if (!shouldRetry || attempt >= retryCount) break;
         await wait(Math.min(500 * (attempt + 1), 2e3));
@@ -5345,6 +5403,7 @@ body.${ARTICLE_BODY_CLASS} #genesis-content.content {
       if (!result?.imageUrls?.length && isAgaghhhJavfreePreviewFallbackEnabled()) {
         try {
           result = await fetchJavfreePreviewForCode(code, gmRequest2, document2);
+          result = await filterPixhostUnavailableImageUrls(result, document2);
         } catch (error) {
           console.warn("[x1080x-ex] JavFree preview fallback failed", {
             code,
@@ -5352,10 +5411,10 @@ body.${ARTICLE_BODY_CLASS} #genesis-content.content {
           });
         }
       }
-      result = await filterPixhostUnavailableImageUrls(result, document2);
       if (!result?.imageUrls?.length && isOfficialPreviewFallbackEnabled()) {
         try {
           result = await fetchOfficialPreviewFallbackForCode(code, gmRequest2, document2);
+          result = await filterPixhostUnavailableImageUrls(result, document2);
         } catch (error) {
           console.warn("[x1080x-ex] official preview fallback failed", {
             code,
@@ -5363,7 +5422,6 @@ body.${ARTICLE_BODY_CLASS} #genesis-content.content {
           });
         }
       }
-      result = await filterPixhostUnavailableImageUrls(result, document2);
       if (!isX1080xPreviewEnabled() || (document2.location?.href || locationObject?.href || "") !== pageUrl || threadCode(document2) !== code) return null;
       previewLookups.set(document2, { key, result, promise: null });
       const rendered = renderAgaghhhHdblogPreview(document2, result);
@@ -6476,6 +6534,23 @@ ${settings.password}`;
     if (!state?.resolved || typeof state.resolved !== "object") return [];
     return [...new Set(Object.values(state.resolved).flatMap((values) => Array.isArray(values) ? values : []).filter(isUsableHistoryAlias))];
   }
+  function migratedVisitKeys(...states) {
+    const byTid = /* @__PURE__ */ new Map();
+    for (const state of states) {
+      for (const [tid, aliases] of Object.entries(state?.resolved ?? {})) {
+        if (!/^\d+$/.test(tid) || !Array.isArray(aliases)) continue;
+        const keys = byTid.get(tid) ?? /* @__PURE__ */ new Set();
+        for (const alias of aliases) if (isUsableHistoryAlias(alias)) keys.add(alias);
+        byTid.set(tid, keys);
+      }
+    }
+    const visits = /* @__PURE__ */ new Set();
+    for (const keys of byTid.values()) {
+      const ids = [...keys].filter((key) => /^resource:[a-z0-9]+$/i.test(key));
+      for (const key of ids.length ? ids : keys) visits.add(key);
+    }
+    return [...visits];
+  }
 
   // src/history-recovery.js
   var HISTORY_RECOVERY_FORMAT = "x1080x-history-recovery-v1";
@@ -6818,17 +6893,20 @@ ${settings.password}`;
     return status;
   }
   function ensureModernResourceActionGroup(document2) {
-    if (!document2?.querySelector(".thread-header h1")) return null;
-    const actions = document2.querySelector(".thread-header .thread-actions");
-    if (!actions) return null;
+    const title = document2?.querySelector(".thread-header h1");
+    if (!title) return null;
+    const actions = title.closest(".thread-header").querySelector(".thread-actions");
     let group = document2.getElementById(MODERN_RESOURCE_ACTIONS_ID);
-    if (!group || group.parentElement !== actions) {
+    if (!group) {
       group = document2.createElement("div");
       group.id = MODERN_RESOURCE_ACTIONS_ID;
       group.setAttribute("role", "group");
       group.setAttribute("aria-label", "\u8D44\u6E90\u5FEB\u6377\u64CD\u4F5C");
       Object.assign(group.style, {
         display: "inline-flex",
+        width: "max-content",
+        alignSelf: "center",
+        justifySelf: "end",
         alignItems: "center",
         justifyContent: "flex-end",
         gap: "8px",
@@ -6837,6 +6915,10 @@ ${settings.password}`;
         whiteSpace: "nowrap",
         verticalAlign: "middle"
       });
+    }
+    if (!actions) {
+      if (title.nextElementSibling !== group) title.after(group);
+      return group;
     }
     const favorite = favoriteButton(actions);
     if (favorite) {
@@ -6852,14 +6934,19 @@ ${settings.password}`;
     if (!button) return false;
     const group = ensureModernResourceActionGroup(document2);
     if (!group) return false;
+    const width = button.id === "x1080x-ex-download" ? "44px" : "38px";
     Object.assign(button.style, {
       float: "none",
       display: "inline-flex",
       alignItems: "center",
       justifyContent: "center",
-      width: button.id === "x1080x-ex-download" ? "44px" : "max-content",
-      minWidth: button.id === "x1080x-ex-download" ? "44px" : "38px",
-      maxWidth: button.id === "x1080x-ex-download" ? "44px" : "",
+      width,
+      minWidth: width,
+      maxWidth: width,
+      height: "36px",
+      minHeight: "36px",
+      maxHeight: "36px",
+      padding: "0",
       boxSizing: "border-box",
       margin: "0",
       flex: "0 0 auto",
@@ -7226,6 +7313,7 @@ ${domains.join("\n")}
   function batchThreadHistoryKeys(thread) {
     if (!thread) return [];
     const id = batchOpenHistoryId(thread.url);
+    if (id.startsWith("tid:")) return [id];
     const titles = [thread.link?.textContent, thread.link?.getAttribute("title")].filter((value) => typeof value === "string" && value.trim());
     return [...new Set([id, ...titles.flatMap(historyAliasesForTitle)].filter(Boolean))];
   }
@@ -7239,17 +7327,17 @@ ${domains.join("\n")}
     const stored = config.kind === "agaghhh" ? compatibleHistoryKeys(rawStored) : readRecentHistoryArray(rawStored);
     const legacy = config.modern ? compatibleHistoryKeys(GM_getValue(AGAGHHH_BATCH_OPEN_HISTORY_KEY, [])) : [];
     const aliases = config.kind === "agaghhh" ? GM_getValue(AGAGHHH_HISTORY_ALIASES_KEY, []) : [];
-    const resolvedAliases = config.kind === "agaghhh" ? [
-      ...resolvedLegacyHistoryAliases(GM_getValue(AGAGHHH_LEGACY_HISTORY_MIGRATION_KEY, {})),
-      ...resolvedLegacyHistoryAliases(GM_getValue(AGAGHHH_HISTORY_RECOVERED_KEY, {}))
-    ] : [];
+    const resolvedAliases = config.modern ? migratedVisitKeys(
+      GM_getValue(AGAGHHH_LEGACY_HISTORY_MIGRATION_KEY, {}),
+      GM_getValue(AGAGHHH_HISTORY_RECOVERED_KEY, {})
+    ) : [];
     const independentVisits = listDurableVisitMarkers().filter((id) => config.kind === "hdblog" ? /^(?:post:\d+|url:\/)/.test(id) : config.modern ? /^resource:[a-z0-9]+$/i.test(id) : /^tid:\d+$/.test(id));
     const values = [
-      ...Array.isArray(stored) ? stored : [],
+      ...stored.filter((value) => !config.modern || /^resource:/i.test(value)),
       ...independentVisits,
       ...config.kind === "hdblog" ? listJavclubVisitMarkers() : [],
-      ...Array.isArray(legacy) ? legacy.filter(isUsableHistoryAlias) : [],
-      ...Array.isArray(aliases) ? aliases : [],
+      ...legacy.filter((value) => /^resource:/i.test(value)),
+      ...Array.isArray(aliases) ? aliases.filter((value) => /^resource:/i.test(value)) : [],
       ...resolvedAliases
     ];
     return [...new Set(values.filter((value) => typeof value === "string" && (!/^(?:code|title|number):/i.test(value) || isUsableHistoryAlias(value)) && (config.modern ? /^resource:[a-z0-9]+$/i.test(value) || /^(?:code|title|number):/i.test(value) : /^(?:tid|post):\d+$/.test(value) || /^resource:[a-z0-9]+$/i.test(value) || /^url:\//.test(value) || /^(?:code|title|number):/i.test(value))))];
@@ -7474,6 +7562,7 @@ ${domains.join("\n")}
       rememberDurableVisitMarker(evicted);
     }
     GM_setValue(config.historyKey, history.slice(-limit));
+    if (config.modern) return true;
     let title = titleText;
     try {
       if (!title && new URL(url, location.href).href === location.href) {
@@ -9388,6 +9477,9 @@ ${title}`;
     } catch {
       return false;
     }
+    if (/^\/search\/?$/.test(url.pathname)) {
+      return Boolean(normalizeText7(url.searchParams.get("q"))) && (url.searchParams.get("page") ?? "1") === "1";
+    }
     if (!/\/search\.php$/i.test(url.pathname) || url.searchParams.get("mod") !== "forum") return false;
     const hasSearch = normalizeText7(url.searchParams.get("srchtxt")) || url.searchParams.has("searchid");
     if (!hasSearch) return false;
@@ -9453,8 +9545,26 @@ ${title}`;
   function getAgaghhhBlockedKeywords() {
     return parseAgaghhhBlockedKeywords(getAgaghhhBlockedKeywordsText());
   }
+  function modernSearchUrls(document2) {
+    const root = document2.querySelector("#main-content, main");
+    if (!root) return [];
+    const results = /* @__PURE__ */ new Map();
+    for (const link of root.querySelectorAll(
+      'article.thread-row a.resource-title[href], .search-results a[href*="/resources/"], .search-result a[href*="/resources/"]'
+    )) {
+      if (link.closest("nav, aside, footer, .is-sticky, .related, .recommendations, [hidden]")) continue;
+      try {
+        const url = new URL(link.getAttribute("href"), document2.baseURI);
+        const id = url.pathname.match(/^\/resources\/([a-z0-9]+)\/?$/i)?.[1];
+        if (id && url.origin === document2.location.origin && !results.has(id)) results.set(id, url.href);
+      } catch {
+      }
+    }
+    return [...results.values()];
+  }
   function collectAgaghhhSearchResultUrls(document2) {
     if (!document2) return [];
+    if (/^\/search\/?$/.test(document2.location?.pathname)) return modernSearchUrls(document2);
     const seen = /* @__PURE__ */ new Set();
     const anchors = document2.querySelectorAll(
       '#ct .slst a[href], #threadlist a.xst[href], #threadlist a[href*="mod=viewthread"][href*="tid="]'
@@ -9469,6 +9579,9 @@ ${title}`;
   }
   function findAgaghhhSingleSearchResultUrl(document2 = globalThis.document, locationObject = globalThis.location) {
     if (!document2 || !isAgaghhhForumSearchPage(locationObject)) return "";
+    if (/^\/search\/?$/.test(document2.location?.pathname) && document2.querySelector("#main-content, main")?.querySelector(
+      '[aria-busy="true"], a[rel="next"], a[href*="/search?"][href*="page=2"], .pagination a, .pg .pg-n, .pg button:not([disabled])'
+    )) return "";
     const results = collectAgaghhhSearchResultUrls(document2);
     return results.length === 1 ? results[0] : "";
   }
@@ -9660,7 +9773,7 @@ ${title}`;
   }
   function isModernResourceDetailPage(document2) {
     const pathname = document2?.defaultView?.location?.pathname || "";
-    return /^\/resources\/[a-z0-9]+\/?$/i.test(pathname) && Boolean(document2.querySelector(".thread-header h1"));
+    return /^\/resources\/[a-z0-9]+\/?$/i.test(pathname);
   }
   function installHdblogSearchButton(document2) {
     const code = threadCode2(document2);
@@ -9704,7 +9817,10 @@ ${title}`;
         openSearchTab2(document2, url);
       });
     }
-    if (isModernResourceDetailPage(document2) && placeModernResourceActionButton(document2, button)) return;
+    if (isModernResourceDetailPage(document2)) {
+      placeModernResourceActionButton(document2, button);
+      return;
+    }
     if (!created) return;
     const downloadButton = document2.getElementById(DOWNLOAD_BUTTON_ID2);
     const title = threadTitleElement(document2);
@@ -9767,7 +9883,10 @@ ${title}`;
       });
     }
     updatePreviewToggleButton(button);
-    if (isModernResourceDetailPage(document2) && placeModernResourceActionButton(document2, button)) return;
+    if (isModernResourceDetailPage(document2)) {
+      placeModernResourceActionButton(document2, button);
+      return;
+    }
     if (!created) return;
     const searchButton = document2.getElementById(SEARCH_BUTTON_ID2);
     const title = threadTitleElement(document2);
@@ -9813,7 +9932,10 @@ ${title}`;
         void copyCodeWithButtonFeedback(button, document2, threadCode2(document2));
       });
     }
-    if (isModernResourceDetailPage(document2) && placeModernResourceActionButton(document2, button)) return;
+    if (isModernResourceDetailPage(document2)) {
+      placeModernResourceActionButton(document2, button);
+      return;
+    }
     if (!created) return;
     const downloadButton = document2.getElementById(DOWNLOAD_BUTTON_ID2);
     const searchButton = document2.getElementById(SEARCH_BUTTON_ID2);
@@ -9834,7 +9956,7 @@ ${title}`;
     return nodes.length > 0 && nodes.every((node) => node.nodeType === 1 && (node.matches?.(selectors) || node.closest?.(selectors)));
   }
   function refreshModernResourceActionButtons(document2, gmRequest2 = globalThis.GM_xmlhttpRequest) {
-    if (!isModernResourceDetailPage(document2)) return;
+    if (!isModernResourceDetailPage(document2) || !document2.querySelector(".thread-header h1")) return;
     const downloadButton = document2.getElementById(DOWNLOAD_BUTTON_ID2);
     if (downloadButton) {
       placeModernResourceActionButton(document2, downloadButton);
@@ -9848,12 +9970,22 @@ ${title}`;
     if (isAgaghhhCopyCodeEnabled()) installCopyCodeButton2(document2);
     else document2.getElementById(COPY_BUTTON_ID2)?.remove();
   }
-  function observeModernResourceActionButtons(document2, gmRequest2 = globalThis.GM_xmlhttpRequest) {
+  function observeModernResourceActionButtons(document2, gmRequest2, locationObject) {
     if (!document2?.body || modernActionObservers.has(document2)) return;
     const Observer = document2.defaultView?.MutationObserver;
     if (typeof Observer !== "function") return;
+    let redirectTimer;
     const observer = new Observer((mutations) => {
       if (mutations.every(isInternalPreviewMutation)) return;
+      if (/^\/search\/?$/.test(locationObject.pathname)) {
+        clearTimeout(redirectTimer);
+        if (isAgaghhhSearchAutoRedirectEnabled() && isAgaghhhForumSearchPage(locationObject)) {
+          redirectTimer = setTimeout(() => {
+            if (installAgaghhhSearchAutoRedirect(document2, locationObject)) observer.disconnect();
+          }, 180);
+        }
+        return;
+      }
       refreshModernResourceActionButtons(document2, gmRequest2);
       if (isAgaghhhHdblogPreviewEnabled()) {
         void installAgaghhhHdblogPreview(document2, document2.location, gmRequest2);
@@ -10342,7 +10474,7 @@ ${title}`;
     else document2.getElementById(COPY_BUTTON_ID2)?.remove();
     if (downloadEnabled && isAgaghhhRealActressEnabled()) bindRealActressDownload(document2, gmRequest2);
     refreshModernResourceActionButtons(document2, gmRequest2);
-    observeModernResourceActionButtons(document2, gmRequest2);
+    observeModernResourceActionButtons(document2, gmRequest2, locationObject);
   }
 
   // src/sehuatang-download.js
