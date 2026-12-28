@@ -1,7 +1,7 @@
 // ==UserScript==
 // @name         【x1080x 增强】下载附件和主楼图片
 // @namespace    https://github.com/Kesuy/x1080x-ex
-// @version      1.10.65
+// @version      1.10.66
 // @description  一键下载主楼资源，增强 JavClub 预览与搜索，支持 98堂附件定位与下载、可配置短语快捷回复及可拖动浮动按钮
 // @author       Kesuy
 // @homepageURL  https://github.com/Kesuy/x1080x-ex
@@ -21,6 +21,7 @@
 // @grant        GM_setClipboard
 // @grant        GM_registerMenuCommand
 // @grant        GM_openInTab
+// @grant        unsafeWindow
 // @run-at       document-idle
 // @noframes
 // ==/UserScript==
@@ -6348,7 +6349,6 @@ ${settings.password}`;
   }
 
   // src/modern-attachments.js
-  var pendingClaims = /* @__PURE__ */ new WeakMap();
   function collectModernNativeAttachments(document2) {
     if (!document2?.querySelector("#first-post")) return [];
     return [...document2.querySelectorAll("#first-post .attachments-section .attachment")].map((element) => {
@@ -6358,75 +6358,69 @@ ${settings.password}`;
       return { name: String(name).trim() || "\u672A\u547D\u540D\u9644\u4EF6", button, slotId: element.getAttribute("data-slot-id") || "" };
     }).filter(Boolean);
   }
-  async function prepareModernAttachmentDownload(document2, file, fetchImpl = document2.defaultView.fetch.bind(document2.defaultView)) {
-    if (!/^[a-z0-9]+$/i.test(file.slotId || "")) throw new Error("\u7AD9\u5185\u9644\u4EF6\u7F3A\u5C11\u6709\u6548\u7F16\u53F7\uFF0C\u8BF7\u5237\u65B0\u9875\u9762");
+  async function prepareModernAttachmentDownload(document2, file, timeout = 6e4) {
+    const { button } = file;
+    if (!button.isConnected || button.disabled) throw new Error("\u9644\u4EF6\u6309\u94AE\u5DF2\u4E0D\u53EF\u7528");
     const view = document2.defaultView;
-    const origin = view.location.origin;
+    const page = typeof unsafeWindow === "undefined" ? view : unsafeWindow;
+    const body = page.document.body;
+    const original = body.appendChild;
+    const previous = Object.getOwnPropertyDescriptor(body, "appendChild");
+    const path = view.location.pathname;
     const name = buildAttachmentFilename(parseCurrentThreadTitle(document2), file.name);
-    const request = async (url, options = {}) => {
-      const controller = new view.AbortController();
-      const timer = view.setTimeout(() => controller.abort(), 3e4);
-      try {
-        const response = await fetchImpl(new URL(url, origin).href, {
-          ...options,
-          credentials: "same-origin",
-          cache: "no-store",
-          signal: controller.signal
-        });
-        if (!response.ok) throw new Error(`\u7AD9\u5185\u9644\u4EF6\u8BF7\u6C42\u5931\u8D25\uFF08HTTP ${response.status}\uFF09\uFF0C\u8BF7\u5237\u65B0\u9875\u9762\u6216\u4F7F\u7528\u7F51\u7AD9\u6309\u94AE\u67E5\u770B\u539F\u56E0`);
-        return await response.json();
-      } finally {
+    return new Promise((resolve, reject) => {
+      let hook;
+      let timer;
+      let active = true;
+      function cleanup() {
+        active = false;
         view.clearTimeout(timer);
+        view.removeEventListener("pagehide", cancel);
+        document2.removeEventListener("click", onClick, true);
+        if (body.appendChild !== hook) return;
+        if (previous) Object.defineProperty(body, "appendChild", previous);
+        else delete body.appendChild;
       }
-    };
-    const quote = await request(`/api/slots/${file.slotId}/preview`);
-    if (quote.status === "denied" || quote.file_ready !== true) throw new Error("\u5F53\u524D\u8D26\u53F7\u65E0\u4E0B\u8F7D\u8D44\u683C\u6216\u9644\u4EF6\u6682\u4E0D\u53EF\u7528\uFF0C\u8BF7\u67E5\u770B\u7F51\u7AD9\u63D0\u793A");
-    if (quote.payable_points === null || quote.payable_points === void 0 || !/^\d+(?:\.\d+)?$/.test(String(quote.payable_points))) throw new Error("\u65E0\u6CD5\u786E\u8BA4\u9644\u4EF6\u4EF7\u683C\uFF0C\u672A\u7533\u8BF7\u4E0B\u8F7D");
-    if (Number(quote.payable_points) > 0) {
-      const result = requestModernNativeAttachmentDownload(document2, [file]);
-      if (!result.total) throw new Error("\u65E0\u6CD5\u6253\u5F00\u7F51\u7AD9\u7684\u9644\u4EF6\u8D2D\u4E70\u786E\u8BA4");
-      return { delegated: true };
-    }
-    if (!quote.viewer_id || !quote.version_id || quote.price_points === void 0) throw new Error("\u7F51\u7AD9\u4E0B\u8F7D\u62A5\u4EF7\u4FE1\u606F\u4E0D\u5B8C\u6574\uFF0C\u672A\u7533\u8BF7\u4E0B\u8F7D");
-    let claims = pendingClaims.get(document2);
-    if (!claims) {
-      claims = /* @__PURE__ */ new Map();
-      pendingClaims.set(document2, claims);
-    }
-    const quoteKey = JSON.stringify([quote.viewer_id, quote.version_id, quote.price_points, quote.payable_points]);
-    let attempt = claims.get(file.slotId);
-    if (!attempt || attempt.quoteKey !== quoteKey) {
-      attempt = { quoteKey, payload: {
-        expected_user_id: quote.viewer_id,
-        slot_id: file.slotId,
-        expected_version: quote.version_id,
-        expected_price: quote.price_points,
-        expected_payable: quote.payable_points,
-        idempotency_key: view.crypto.randomUUID()
-      } };
-      claims.set(file.slotId, attempt);
-    }
-    if (!attempt.receiptId) {
-      const csrf = await request("/api/auth/csrf");
-      if (!csrf.csrf_token) throw new Error("\u65E0\u6CD5\u53D6\u5F97\u7F51\u7AD9\u7684\u4E0B\u8F7D\u6821\u9A8C\u4FE1\u606F\uFF0C\u8BF7\u5237\u65B0\u9875\u9762");
-      const claim = await request("/api/downloads/claim", {
-        method: "POST",
-        headers: { "Content-Type": "application/json", "X-CSRFToken": csrf.csrf_token },
-        body: JSON.stringify(attempt.payload)
-      });
-      if (claim.requires_new_claim) {
-        claims.delete(file.slotId);
-        throw new Error("\u7F51\u7AD9\u4E0B\u8F7D\u51ED\u8BC1\u5DF2\u8FC7\u671F\uFF0C\u8BF7\u518D\u6B21\u70B9\u51FB\u4E0B\u8F7D");
+      function cancel() {
+        cleanup();
+        reject(Object.assign(new Error("\u672A\u63A5\u6536\u5230\u7F51\u7AD9\u9644\u4EF6\uFF0C\u8BF7\u67E5\u770B\u7F51\u7AD9\u63D0\u793A\u548C\u4E0B\u8F7D\u8BB0\u5F55\uFF0C\u907F\u514D\u91CD\u590D\u6263\u6B21"), { stopNative: true }));
       }
-      if (!/^[a-z0-9-]{1,128}$/i.test(claim.receipt_id || "")) throw new Error("\u7F51\u7AD9\u672A\u8FD4\u56DE\u6709\u6548\u4E0B\u8F7D\u51ED\u8BC1\uFF0C\u672A\u91CD\u590D\u7533\u8BF7");
-      attempt.receiptId = claim.receipt_id;
-      view.dispatchEvent(new view.Event("memberchanged"));
-    }
-    return {
-      url: new URL(`/api/downloads/file/${attempt.receiptId}`, origin).href,
-      name,
-      complete: () => claims.delete(file.slotId)
-    };
+      function onClick(event) {
+        const other = event.target.closest?.("button");
+        if (other && other !== button && (other.closest(".file-get") || /^(取消|取消下載)$/.test(other.textContent.trim()))) cancel();
+      }
+      function append(node) {
+        if (active && this === body && node?.tagName === "IFRAME" && node.hidden && node.title === "\u9644\u4EF6\u4E0B\u8F09" && node.name.startsWith("download-") && node.src) {
+          const url = new URL(node.src);
+          if (view.location.pathname !== path) cancel();
+          else if (url.origin === view.location.origin && /^\/api\/downloads\/file\/[a-zA-Z0-9-]{1,128}$/.test(url.pathname)) {
+            cleanup();
+            resolve({ url: url.href, name });
+            return node;
+          }
+        }
+        return original.call(this, node);
+      }
+      try {
+        hook = typeof exportFunction === "function" ? exportFunction(append, page) : append;
+        body.appendChild = hook;
+        if (body.appendChild !== hook) throw new Error("\u6D4F\u89C8\u5668\u4E0D\u652F\u6301\u9644\u4EF6\u81EA\u52A8\u547D\u540D");
+      } catch {
+        cleanup();
+        if (!requestModernNativeAttachmentDownload(document2, [file]).total) return reject(new Error("\u9644\u4EF6\u6309\u94AE\u5DF2\u4E0D\u53EF\u7528"));
+        resolve({ delegated: true });
+        return;
+      }
+      timer = view.setTimeout(cancel, timeout);
+      view.addEventListener("pagehide", cancel);
+      document2.addEventListener("click", onClick, true);
+      try {
+        button.click();
+      } catch (error) {
+        cleanup();
+        reject(error);
+      }
+    });
   }
   function requestModernNativeAttachmentDownload(document2, files = collectModernNativeAttachments(document2)) {
     if (!files.length) return { status: "none", total: 0 };
@@ -8585,7 +8579,13 @@ ${failures.join("\n")}`);
     try {
       const nativeResult = { total: 0 };
       progress();
+      let stopNative = false;
       for (const file of nativeFiles) {
+        if (stopNative) {
+          skipped++;
+          processed++;
+          continue;
+        }
         try {
           const attachment = await prepareModernAttachmentDownload(document, file);
           if (attachment.delegated) nativeResult.total += 1;
@@ -8595,9 +8595,9 @@ ${failures.join("\n")}`);
             if (/\.zip$/i.test(attachment.name) && !/^PK(?:\x03\x04|\x05\x06|\x07\x08)/.test(await blobPrefix(result.blob))) throw new Error("\u7F51\u7AD9\u54CD\u5E94\u4E0D\u662F\u6709\u6548 ZIP\uFF0C\u672A\u4FDD\u5B58\u9519\u8BEF\u9875");
             const name = await nameAttachment(attachment.name);
             recordSave(await saveDownloadBlob(result.blob, name, document, { browserDownload: true }));
-            attachment.complete();
           }
         } catch (error) {
+          stopNative = Boolean(error?.stopNative);
           failures.push(`${file.name}\uFF1A${redactDiagnostic(error?.message || "\u7AD9\u5185\u9644\u4EF6\u4E0B\u8F7D\u5931\u8D25")}`);
         }
         processed += 1;
