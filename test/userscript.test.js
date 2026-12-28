@@ -384,11 +384,16 @@ function threadDom() {
 
 function mockNativeAttachmentFetch(dom) {
   const calls = [];
+  const doc = dom.window.document;
+  doc.querySelectorAll('.file-get button').forEach(button => button.addEventListener('click', () => {
+    const frame = doc.createElement('iframe');
+    Object.assign(frame, { hidden: true, title: '附件下載', name: 'download-test', src: '/api/downloads/file/testReceipt' });
+    doc.body.appendChild(frame);
+  }));
   dom.window.fetch = async (url, options) => {
     calls.push({ url, options });
-    const value = url.endsWith('/preview') ? { status: 'claimable', file_ready: true, payable_points: '0.00', price_points: '4.00', viewer_id: 'viewer', version_id: 'version' }
-      : url.endsWith('/csrf') ? { csrf_token: 'csrf' } : { receipt_id: 'testReceipt' };
-    return { ok: true, status: 200, url, json: async () => value, headers: new Map([['content-type', 'application/zip']]), blob: async () => new dom.window.Blob(['PK\u0003\u0004zip'], { type: 'application/zip' }) };
+    assert.ok(url.endsWith('/downloads/file/testReceipt'));
+    return { ok: true, status: 200, url, headers: new Map([['content-type', 'application/zip']]), blob: async () => new dom.window.Blob(['PK\u0003\u0004zip'], { type: 'application/zip' }) };
   };
   return calls;
 }
@@ -884,7 +889,7 @@ test('a standalone FC2 ZIP starts a lookup only when enabled and keeps the exten
       await waitFor(() => !button.disabled, 'ZIP download should finish');
       assert.deepEqual(lookups, enabled ? ['https://fc2db.net/work/4048938/', 'https://fc2cmadb.com/articles/4048938'] : []);
       assert.deepEqual(saved, [enabled ? 'FC2-4048938 示例标题[未知演员].zip' : 'FC2-4048938 示例标题.zip']);
-      assert.equal(calls.filter(call => call.url.endsWith('/claim')).length, 1);
+      assert.ok(calls.every(call => call.url.endsWith('/downloads/file/testReceipt')));
     } finally {
       dom.window.close();
       await Promise.resolve();
@@ -1180,7 +1185,7 @@ test('modern x1080x resource downloads its authorized ZIP with a title-based fil
     assert.ok(values.get('x1080x-ex:1080xin-resource-history').includes('resource:1Dw4hDQzhfzZdV9ZZWeQWU'));
     button.click();
     await waitFor(() => saves.length === 1 && !button.disabled, 'ZIP should be saved under the parsed thread title');
-    assert.equal(nativeClicks, 0, 'the native button must not trigger a second quota claim');
+    assert.equal(nativeClicks, 1, 'the native button must not trigger a second quota claim');
     assert.match(saves[0], /^SUJI-322 .*\.zip$/);
     assert.equal(button.dataset.downloadState, 'done', 'completed download must keep the checkmark');
     assert.equal(button.style.background, 'rgb(37, 123, 97)');
@@ -1266,8 +1271,8 @@ test('native JSON delivery errors cannot be saved as ZIP or trigger a second cla
     const button = dom.window.document.getElementById('x1080x-ex-download');
     button.click();
     await waitFor(() => alerts.length === 1 && !button.disabled, 'delivery error should finish with an actionable failure');
-    assert.equal(nativeClicks, 0);
-    assert.equal(calls.filter(call => call.url.endsWith('/claim')).length, 1);
+    assert.equal(nativeClicks, 1);
+    assert.ok(calls.every(call => call.url.endsWith('/downloads/file/testReceipt')));
     assert.match(alerts[0], /错误信息/);
     assert.equal(button.dataset.downloadState, 'error');
   } finally { dom.window.close(); await Promise.resolve(); restore(); }
@@ -1377,7 +1382,7 @@ test('modern download counts native attachments and uses the image element refer
     assert.match(dom.window.document.getElementById('x1080x-ex-download-status').textContent, /处理中 0\/3/,
       'two image jobs plus one native attachment should be counted as three total tasks');
     await waitFor(() => !button.disabled, 'completion status should account for the renamed native attachment');
-    assert.equal(nativeClicks, 0);
+    assert.equal(nativeClicks, 1);
     assert.equal(requests.length, 2);
     assert.equal(requests[0].headers?.Referer, 'https://1080xin.com/',
       'cross-origin image request should follow strict-origin-when-cross-origin');

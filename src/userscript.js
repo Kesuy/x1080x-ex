@@ -1932,11 +1932,12 @@ async function downloadAll(button) {
   const progress = () => setDownloadStatus(button, `处理中 ${processed}/${totalTasks} · 已保存 ${saved}${started ? ` · 已发起 ${started}` : ''}`, `下载中 ${processed}/${totalTasks}`);
 
   try {
-    // Resolve the site's authorized receipt first, then save the file with the
-    // same title-based naming rules used for legacy attachments.
+    // Run native confirmations sequentially so each receipt has one filename.
     const nativeResult = { total: 0 };
     progress();
+    let stopNative = false;
     for (const file of nativeFiles) {
+      if (stopNative) { skipped++; processed++; continue; }
       try {
         const attachment = await prepareModernAttachmentDownload(document, file);
         if (attachment.delegated) nativeResult.total += 1;
@@ -1946,9 +1947,9 @@ async function downloadAll(button) {
           if (/\.zip$/i.test(attachment.name) && !/^PK(?:\x03\x04|\x05\x06|\x07\x08)/.test(await blobPrefix(result.blob))) throw new Error('网站响应不是有效 ZIP，未保存错误页');
           const name = await nameAttachment(attachment.name);
           recordSave(await saveDownloadBlob(result.blob, name, document, { browserDownload: true }));
-          attachment.complete();
         }
       } catch (error) {
+        stopNative = Boolean(error?.stopNative);
         failures.push(`${file.name}：${redactDiagnostic(error?.message || '站内附件下载失败')}`);
       }
       processed += 1;

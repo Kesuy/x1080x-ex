@@ -30,6 +30,7 @@ const metadata = `// ==UserScript==
 // @grant        GM_setClipboard
 // @grant        GM_registerMenuCommand
 // @grant        GM_openInTab
+// @grant        unsafeWindow
 // @run-at       document-idle
 // @noframes
 // ==/UserScript==`;
